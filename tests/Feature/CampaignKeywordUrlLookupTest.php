@@ -253,6 +253,155 @@ class CampaignKeywordUrlLookupTest extends TestCase
             ->assertSee('super-visible');
     }
 
+    public function test_keyword_search_finds_anchor_words_across_campaign_types(): void
+    {
+        $admin = $this->createAdmin(Admin::ADMIN, 'owner@example.test');
+        $this->actingAs($admin, 'admin');
+
+        $pbn = $this->createCampaign(Campaign::class, 'pbn-word', $admin->id);
+        CampaignArticle::query()->create([
+            'campaign_id' => $pbn->id,
+            'keyword' => 'best casino sites',
+            'url' => self::TARGET,
+        ]);
+
+        $sidebar = $this->createCampaign(SidebarCampaign::class, 'sidebar-word', $admin->id);
+        SidebarCampaignLink::query()->create([
+            'sidebar_campaign_id' => $sidebar->id,
+            'anchor_keyword' => 'casino',
+            'target_url' => self::TARGET,
+        ]);
+
+        $hidden = $this->createCampaign(HiddenLinksCampaign::class, 'hidden-word', $admin->id);
+        HiddenLinksCampaignLinks::query()->create([
+            'hidden_links_campaigns_id' => $hidden->id,
+            'anchor_keyword' => json_encode(['Best Casino', 'Other'], JSON_UNESCAPED_UNICODE),
+            'target_url' => self::TARGET,
+        ]);
+
+        $schedule = $this->createCampaign(ScheduleCampaign::class, 'schedule-word', $admin->id);
+        ScheduleCampaignArticle::query()->create([
+            'schedule_campaign_id' => $schedule->id,
+            'keyword' => 'best e-commerce deals',
+            'url' => self::TARGET,
+        ]);
+
+        $scheduleSidebar = $this->createCampaign(ScheduleSidebarCampaign::class, 'sched-sidebar-word', $admin->id);
+        ScheduleSidebarCampaignLink::query()->create([
+            'schedule_sidebar_campaign_id' => $scheduleSidebar->id,
+            'anchor_keyword' => '最好的赌场',
+            'target_url' => self::TARGET,
+        ]);
+
+        $scare = $this->createCampaign(Campaign::class, 'scare-word', $admin->id);
+        CampaignArticle::query()->create([
+            'campaign_id' => $scare->id,
+            'keyword' => 'scare',
+            'url' => self::TARGET,
+        ]);
+
+        $quoted = $this->createCampaign(Campaign::class, 'quoted-word', $admin->id);
+        CampaignArticle::query()->create([
+            'campaign_id' => $quoted->id,
+            'keyword' => json_encode(['say "hi" now'], JSON_UNESCAPED_UNICODE),
+            'url' => self::TARGET,
+        ]);
+
+        $this->get(route('admin.reports.find-campaign', ['keyword' => 'casino']))
+            ->assertOk()
+            ->assertSee('3 campaigns found')
+            ->assertSee('pbn-word')
+            ->assertSee('sidebar-word')
+            ->assertSee('hidden-word')
+            ->assertDontSee('schedule-word')
+            ->assertDontSee('scare-word');
+
+        $this->get(route('admin.reports.find-campaign', ['keyword' => 'e commerce']))
+            ->assertOk()
+            ->assertSee('schedule-word')
+            ->assertDontSee('pbn-word');
+
+        $this->get(route('admin.reports.find-campaign', ['keyword' => '最好的']))
+            ->assertOk()
+            ->assertSee('sched-sidebar-word');
+
+        $this->get(route('admin.reports.find-campaign', ['keyword' => 'car']))
+            ->assertOk()
+            ->assertSee('No campaigns found using that keyword')
+            ->assertDontSee('scare-word');
+
+        $this->get(route('admin.reports.find-campaign', ['keyword' => 'say "hi"']))
+            ->assertOk()
+            ->assertSee('quoted-word');
+    }
+
+    public function test_keyword_search_keeps_older_matches_on_the_next_page(): void
+    {
+        $admin = $this->createAdmin(Admin::ADMIN, 'owner@example.test');
+        $this->actingAs($admin, 'admin');
+
+        foreach (range(0, 50) as $index) {
+            $campaign = $this->createCampaign(Campaign::class, 'paged-'.$index, $admin->id);
+            $campaign->forceFill([
+                'created_at' => now()->subMinutes(51 - $index),
+                'updated_at' => now()->subMinutes(51 - $index),
+            ])->save();
+
+            CampaignArticle::query()->create([
+                'campaign_id' => $campaign->id,
+                'keyword' => 'best casino sites',
+                'url' => self::TARGET,
+            ]);
+        }
+
+        $this->get(route('admin.reports.find-campaign', ['keyword' => 'casino']))
+            ->assertOk()
+            ->assertSee('51 campaigns found')
+            ->assertSee('paged-50')
+            ->assertDontSee('paged-0');
+
+        $this->get(route('admin.reports.find-campaign', ['keyword' => 'casino', 'page' => 2]))
+            ->assertOk()
+            ->assertSee('51 campaigns found')
+            ->assertSee('paged-0')
+            ->assertDontSee('paged-50');
+    }
+
+    public function test_admin_cannot_see_other_users_campaigns_by_keyword(): void
+    {
+        $owner = $this->createAdmin(Admin::ADMIN, 'owner@example.test');
+        $other = $this->createAdmin(Admin::ADMIN, 'other@example.test');
+
+        $campaign = $this->createCampaign(Campaign::class, 'private-word', $owner->id);
+        CampaignArticle::query()->create([
+            'campaign_id' => $campaign->id,
+            'keyword' => 'best casino sites',
+            'url' => self::TARGET,
+        ]);
+
+        $this->actingAs($other, 'admin')
+            ->get(route('admin.reports.find-campaign', ['keyword' => 'casino']))
+            ->assertOk()
+            ->assertSee('No campaigns found using that keyword')
+            ->assertDontSee('private-word');
+
+        $this->actingAs($owner, 'admin')
+            ->get(route('admin.reports.find-campaign', ['keyword' => 'casino']))
+            ->assertOk()
+            ->assertSee('private-word');
+    }
+
+    public function test_short_keyword_shows_a_validation_error(): void
+    {
+        $admin = $this->createAdmin(Admin::ADMIN, 'owner@example.test');
+
+        $this->actingAs($admin, 'admin')
+            ->get(route('admin.reports.find-campaign', ['keyword' => 'ab']))
+            ->assertStatus(422)
+            ->assertSee('Enter at least 3 characters.')
+            ->assertDontSee('No campaigns found using that keyword');
+    }
+
     public function test_member_is_denied_keyword_url_lookup(): void
     {
         $member = $this->createAdmin(Admin::MEMBER, 'member@example.test');

@@ -228,6 +228,125 @@
         </div>
     @endif
 
+    <div class="content-card w-full !mb-5">
+        <h3 class="text-lg font-semibold !mb-2">Search by keyword</h3>
+        <p class="text-sm text-gray-600 !mb-4">
+            Enter an anchor keyword from a PBN post, sidebar, hidden links, scheduled post, or scheduled sidebar campaign.
+            Each word is matched on its own, so casino finds best casino sites.
+        </p>
+
+        <form method="GET" action="{{ route('admin.reports.find-campaign') }}" class="flex flex-col sm:flex-row gap-3">
+            <label for="keyword" class="block w-full sm:flex-1">
+                <span class="block text-sm font-medium text-gray-700 !mb-1">Keyword</span>
+                <input
+                    id="keyword"
+                    name="keyword"
+                    type="text"
+                    class="report-lookup-input w-full"
+                    placeholder="best casino"
+                    value="{{ old('keyword', $keywordInput ?? '') }}"
+                    minlength="3"
+                    maxlength="500"
+                    autocomplete="off"
+                    required
+                >
+            </label>
+            <div class="flex items-end">
+                <button type="submit" class="report-lookup-button shrink-0 w-full sm:w-auto">Search by keyword</button>
+            </div>
+        </form>
+
+        @if ($errors->has('keyword') || $errors->has('page'))
+            <p class="!mt-3 text-sm text-red-700" role="alert">{{ $errors->first('keyword') ?: $errors->first('page') }}</p>
+        @endif
+
+        @if (! empty($keywordMatchFailed))
+            <div class="!mt-4 !p-4 text-sm rounded bg-amber-50 border border-amber-200 text-amber-900" role="alert">
+                No campaigns found using that keyword, or you do not have permission to view them.
+            </div>
+        @endif
+    </div>
+
+    @if (! empty($keywordMatches) && $keywordMatches->total() > 0)
+        <div class="w-full flex flex-wrap justify-between items-start content-card !mb-5">
+            <h2 class="text-xl capitalize !mb-4 bg-[var(--primary-color)] text-white w-fit !p-2 rounded">
+                {{ $keywordMatches->total() }} campaign{{ $keywordMatches->total() === 1 ? '' : 's' }} found
+            </h2>
+
+            <div class="overflow-x-auto !mt-3 w-full max-w-full min-w-0 -mx-1 px-1 sm:mx-0 sm:px-0">
+                <table class="campaign-list-table find-campaign-table display w-full min-w-[1100px] border border-gray-200 border-collapse text-sm whitespace-nowrap">
+                    <thead>
+                        <tr>
+                            @foreach ([
+                                'sno',
+                                'Type',
+                                'Campaign No',
+                                'Keyword',
+                                'Total Targets',
+                                'Completed',
+                                'Failed',
+                                'Pending',
+                                'Progress',
+                                'Status',
+                                'Created At',
+                                'Owner',
+                                'Actions',
+                            ] as $t)
+                                <th @class([
+                                    $clTh,
+                                    'actions-col' => $t === 'Actions',
+                                ])>{{ $t }}</th>
+                            @endforeach
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach ($keywordMatches as $index => $row)
+                            @php
+                                $total = (int) ($row['total_targets'] ?? 0);
+                                $completed = (int) ($row['completed_targets'] ?? 0);
+                                $failed = (int) ($row['failed_targets'] ?? 0);
+                                $pending = max($total - ($completed + $failed), 0);
+                                $progress = $total > 0 ? round(($completed / $total) * 100, 1) : 0;
+                                [$statusLabel, $statusClass] = $resolveFindCampaignStatus($row);
+                                $rowNumber = (($keywordMatches->currentPage() - 1) * $keywordMatches->perPage()) + $index + 1;
+                            @endphp
+                            <tr class="hover:bg-gray-50">
+                                <td class="{{ $clTdCenter }}">{{ $rowNumber }}</td>
+                                <td class="{{ $clTd }}">{{ $row['type'] }}</td>
+                                <td class="{{ $clTd }}">{{ $row['campaign_no'] }}</td>
+                                <td class="{{ $clTd }}">{{ $row['keyword'] ?? '—' }}</td>
+                                <td class="{{ $clTdCenter }}">{{ $total }}</td>
+                                <td class="{{ $clTdCenter }}">{{ $completed }}</td>
+                                <td class="{{ $clTdCenter }}">{{ $failed }}</td>
+                                <td class="{{ $clTdCenter }}">{{ $pending }}</td>
+                                <td class="{{ $clTdProgress }}">
+                                    @include('admin.campaigns.partials.campaign-list-progress', ['progress' => $progress])
+                                </td>
+                                <td class="{{ $clTdCenter }}">
+                                    @include('admin.campaigns.partials.campaign-list-status-badge', [
+                                        'label' => ucfirst($statusLabel),
+                                        'statusClass' => $statusClass,
+                                    ])
+                                </td>
+                                <td class="{{ $clTd }}">
+                                    {{ $row['created_at']?->format('d-M-Y H:i') ?? '—' }}
+                                </td>
+                                <td class="{{ $clTd }}">{{ $row['owner'] }}</td>
+                                <td class="{{ $clTdActions }}">
+                                    @include('admin.reports.partials.find-campaign-row-actions', ['row' => $row])
+                                </td>
+                            </tr>
+                        @endforeach
+                    </tbody>
+                </table>
+            </div>
+
+            @if ($keywordMatches->hasPages())
+                <div class="w-full !mt-4">{{ $keywordMatches->links() }}</div>
+            @endif
+        </div>
+    @endif
+
     <div class="content-card w-full">
         <h3 class="text-lg font-semibold !mb-2">Search by report URL (optional)</h3>
         <p class="text-sm text-gray-600 !mb-4">
