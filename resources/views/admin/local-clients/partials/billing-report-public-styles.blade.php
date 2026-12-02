@@ -187,6 +187,63 @@
         color: #64748b;
     }
 
+    .billing-advance-card {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 1rem;
+        margin-bottom: 1.25rem;
+        padding: 1.125rem 1.25rem;
+        border-radius: 0.875rem;
+        border: 1px solid #e2e8f0;
+        background: #fff;
+    }
+
+    .billing-advance-card-label {
+        font-size: 0.8125rem;
+        font-weight: 700;
+        color: #64748b;
+        letter-spacing: 0.02em;
+        text-transform: uppercase;
+    }
+
+    .billing-advance-card-value {
+        margin-top: 0.35rem;
+        font-size: 1.875rem;
+        font-weight: 700;
+        color: #0f172a;
+        line-height: 1.15;
+        font-variant-numeric: tabular-nums;
+    }
+
+    .billing-advance-card-value + .billing-advance-card-value {
+        margin-top: 0.15rem;
+        font-size: 1.25rem;
+    }
+
+    .billing-advance-card-sub {
+        margin-top: 0.35rem;
+        font-size: 0.8125rem;
+        color: #64748b;
+        font-weight: 500;
+    }
+
+    .billing-advance-card-icon {
+        width: 2.75rem;
+        height: 2.75rem;
+        border-radius: 0.75rem;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+        background: #f8fafc;
+        color: #334155;
+    }
+
+    .billing-advance-card-icon .material-symbols-outlined {
+        font-size: 1.5rem;
+    }
+
     .billing-doc-meta-grid {
         display: grid;
         grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -947,6 +1004,12 @@
         color: #0f172a;
         line-height: 1.45;
         word-break: break-word;
+    }
+
+    .billing-campaign-qty {
+        margin-top: 0.2rem;
+        font-size: 0.75rem;
+        color: #64748b;
     }
 
     .billing-campaign-no.is-system-id {

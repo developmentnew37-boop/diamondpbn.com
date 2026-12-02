@@ -150,6 +150,40 @@ class DomainStatusCheckerService
     }
 
     /**
+     * New manual check of the domains that finished disconnected on a completed campaign.
+     * The original campaign is left unchanged.
+     */
+    public function retryDisconnected(DomainStatusCheck $check, int $adminId): DomainStatusCheck
+    {
+        if ($check->status !== 'completed') {
+            throw new \RuntimeException('Only a completed status check can be retried.');
+        }
+
+        $domains = DomainStatusCheckItem::query()
+            ->where('domain_status_check_id', $check->id)
+            ->where('check_status', 'disconnected')
+            ->orderBy('sort_order')
+            ->orderBy('id')
+            ->pluck('domain')
+            ->unique()
+            ->values()
+            ->all();
+
+        if ($domains === []) {
+            throw new \RuntimeException('No disconnected domains to retry.');
+        }
+
+        return $this->createCheck(
+            $adminId,
+            $domains,
+            'manual',
+            (bool) $check->update_inventory,
+            null,
+            (bool) $check->use_authenticated_check,
+        );
+    }
+
+    /**
      * Process the next ready chunk. Returns seconds to delay before the next
      * chunk job (0 = dispatch immediately), or null when the check is finished.
      */

@@ -1,4 +1,30 @@
 <style>
+    .lc-billing-tabs {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.25rem;
+        margin: 0 0 1rem;
+        border-bottom: 1px solid #e5e7eb;
+    }
+
+    .lc-billing-tab {
+        appearance: none;
+        background: transparent;
+        border: none;
+        border-bottom: 2px solid transparent;
+        margin-bottom: -1px;
+        padding: 0.65rem 0.9rem;
+        font-size: 0.875rem;
+        font-weight: 600;
+        color: #6b7280;
+        cursor: pointer;
+    }
+
+    .lc-billing-tab.is-active {
+        color: var(--primary-color);
+        border-bottom-color: var(--primary-color);
+    }
+
     .lc-section-heading {
         display: flex;
         align-items: center;
@@ -672,6 +698,13 @@
         color: #4b5563;
     }
 
+    .lc-outside-text {
+        white-space: pre-line;
+        font-size: 0.8125rem;
+        color: #374151;
+        word-break: break-word;
+    }
+
     .lc-modal-dialog-form form {
         display: flex;
         flex-direction: column;
@@ -823,7 +856,8 @@
         display: none;
     }
 
-    #lc-manual-save:disabled {
+    #lc-manual-save:disabled,
+    #lc-outside-save:disabled {
         opacity: 0.55;
         cursor: not-allowed;
     }

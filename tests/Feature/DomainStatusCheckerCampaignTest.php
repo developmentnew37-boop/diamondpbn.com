@@ -198,6 +198,95 @@ class DomainStatusCheckerCampaignTest extends TestCase
         $this->get(route('admin.domain.status-checker.export', $running->uuid))->assertStatus(409);
     }
 
+    public function test_retry_creates_a_manual_check_of_only_disconnected_domains(): void
+    {
+        Queue::fake();
+
+        $admin = $this->createAdmin();
+        $this->actingAs($admin, 'admin');
+
+        $check = $this->makeCheck($admin->id, [
+            'source' => 'inventory',
+            'status' => 'completed',
+            'completed_at' => now(),
+            'total_count' => 3,
+            'connected_count' => 1,
+            'disconnected_count' => 2,
+            'update_inventory' => true,
+            'use_authenticated_check' => true,
+            'domain_category_id' => 4,
+        ]);
+        DomainStatusCheckItem::query()->create([
+            'domain_status_check_id' => $check->id,
+            'domain' => 'up.example',
+            'sort_order' => 1,
+            'check_status' => 'connected',
+        ]);
+        DomainStatusCheckItem::query()->create([
+            'domain_status_check_id' => $check->id,
+            'domain' => 'down.example',
+            'sort_order' => 2,
+            'check_status' => 'disconnected',
+            'status_code' => 'domain_offline',
+            'message' => 'HTTP 503: Service Unavailable',
+        ]);
+        DomainStatusCheckItem::query()->create([
+            'domain_status_check_id' => $check->id,
+            'domain' => 'down.example',
+            'sort_order' => 3,
+            'check_status' => 'disconnected',
+        ]);
+
+        $this->post(route('admin.domain.status-checker.retry', $check->uuid))
+            ->assertRedirect();
+
+        $check->refresh();
+        $this->assertSame('completed', $check->status);
+        $this->assertSame('inventory', $check->source);
+        $this->assertSame(2, DomainStatusCheckItem::query()->where('domain_status_check_id', $check->id)->where('check_status', 'disconnected')->count());
+
+        $retry = DomainStatusCheck::query()->where('id', '!=', $check->id)->first();
+        $this->assertNotNull($retry);
+        $this->assertSame('manual', $retry->source);
+        $this->assertSame('queued', $retry->status);
+        $this->assertTrue($retry->update_inventory);
+        $this->assertTrue($retry->use_authenticated_check);
+        $this->assertNull($retry->domain_category_id);
+        $this->assertSame(['down.example'], $retry->items()->orderBy('sort_order')->pluck('domain')->all());
+
+        $this->get(route('admin.domain.status-checker', ['check' => $retry->uuid]))
+            ->assertOk()
+            ->assertSee($retry->uuid);
+
+        $running = $this->makeCheck($admin->id, [
+            'status' => 'processing',
+            'completed_at' => null,
+        ]);
+        $this->from(route('admin.domain.status-checker.campaigns.show', $check->uuid))
+            ->post(route('admin.domain.status-checker.retry', $check->uuid))
+            ->assertRedirect(route('admin.domain.status-checker.campaigns.show', $check->uuid))
+            ->assertSessionHas('cus__error');
+        $this->assertSame(2, DomainStatusCheck::query()->where('admin_id', $admin->id)->where('id', '!=', $running->id)->count());
+
+        $cancelled = $this->makeCheck($admin->id, [
+            'status' => 'cancelled',
+            'completed_at' => now(),
+            'disconnected_count' => 1,
+        ]);
+        DomainStatusCheckItem::query()->create([
+            'domain_status_check_id' => $cancelled->id,
+            'domain' => 'never-checked.example',
+            'sort_order' => 1,
+            'check_status' => 'disconnected',
+            'message' => 'Cancelled by admin',
+        ]);
+        $before = DomainStatusCheck::query()->count();
+        $this->post(route('admin.domain.status-checker.retry', $cancelled->uuid))
+            ->assertRedirect(route('admin.domain.status-checker.campaigns.show', $cancelled->uuid))
+            ->assertSessionHas('cus__error', 'Only a completed status check can be retried.');
+        $this->assertSame($before, DomainStatusCheck::query()->count());
+    }
+
     public function test_second_start_is_refused_while_a_check_is_unfinished(): void
     {
         Queue::fake();

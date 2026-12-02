@@ -376,6 +376,77 @@ class BulkRetryConvertedScheduleCampaignTest extends TestCase
         Queue::assertNotPushed(DraftConvertedLivePostsJob::class);
     }
 
+    public function test_include_stuck_converted_retries_failed_and_overdue_only(): void
+    {
+        Queue::fake();
+
+        $campaign = ScheduleCampaign::query()->create([
+            'campaign_no' => 'SC-CONV-REMAINING',
+            'admin_id' => $this->adminId(),
+            'status' => 'semi_failed',
+            'total_targets' => 4,
+            'completed_targets' => 1,
+            'failed_targets' => 1,
+            'converted_from_campaign_id' => 42,
+            'report_token' => Str::random(64),
+        ]);
+
+        $failedId = (int) ScheduleCampaignPost::query()->insertGetId([
+            'schedule_campaign_id' => $campaign->id,
+            'status' => 'failed',
+            'conversion_phase' => 'failed',
+            'schedule_at' => now()->addDays(3),
+            'is_converted_live' => true,
+            'last_error' => 'down',
+            'last_conversion_error' => 'down',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        $overdueId = (int) ScheduleCampaignPost::query()->insertGetId([
+            'schedule_campaign_id' => $campaign->id,
+            'status' => 'queued',
+            'conversion_phase' => 'drafted',
+            'schedule_at' => now()->subDay(),
+            'is_converted_live' => true,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        $futureId = (int) ScheduleCampaignPost::query()->insertGetId([
+            'schedule_campaign_id' => $campaign->id,
+            'status' => 'queued',
+            'conversion_phase' => 'drafted',
+            'schedule_at' => now()->addDay(),
+            'is_converted_live' => true,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        $successId = (int) ScheduleCampaignPost::query()->insertGetId([
+            'schedule_campaign_id' => $campaign->id,
+            'status' => 'success',
+            'conversion_phase' => 'published',
+            'schedule_at' => now()->subDay(),
+            'is_converted_live' => true,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $this->assertSame(2, BulkRetryScheduleCampaignPostsJob::convertedRemainingQuery((int) $campaign->id)->count());
+
+        (new BulkRetryScheduleCampaignPostsJob([(int) $campaign->id], true))->handle($this->counters);
+
+        $this->assertSame('pending_draft', ScheduleCampaignPost::query()->find($failedId)->conversion_phase);
+        $this->assertSame('queued', ScheduleCampaignPost::query()->find($overdueId)->status);
+        $this->assertSame('drafted', ScheduleCampaignPost::query()->find($overdueId)->conversion_phase);
+        $this->assertSame('drafted', ScheduleCampaignPost::query()->find($futureId)->conversion_phase);
+        $this->assertSame('queued', ScheduleCampaignPost::query()->find($futureId)->status);
+        $this->assertSame('success', ScheduleCampaignPost::query()->find($successId)->status);
+        $this->assertSame('published', ScheduleCampaignPost::query()->find($successId)->conversion_phase);
+
+        Queue::assertPushed(DraftConvertedLivePostsJob::class, 1);
+        Queue::assertPushed(ApplyConvertedPostScheduleJob::class, 1);
+        Queue::assertNotPushed(PublishScheduledCampaignPostJob::class);
+    }
+
     private function adminId(): int
     {
         return (int) DB::table('admins')->insertGetId([

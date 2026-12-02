@@ -50,6 +50,7 @@
                     Installments
                 </a>
                 @include('admin.local-clients.partials.manual-billing-button')
+                @include('admin.local-clients.partials.outside-links-button')
                 <a href="{{ route('admin.local-clients.edit', $localClient) }}" class="lc-theme-btn !min-h-[42px]">
                     <span class="material-symbols-outlined !text-base">edit_square</span>
                     Edit
@@ -95,7 +96,10 @@
     </div>
 
     {{-- Summary cards --}}
-    <div class="w-full grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 !mt-4">
+    @php
+        $hasAdvance = ($clientAdvance['cents'] ?? 0) > 0 || ! empty($clientAdvance['others']);
+    @endphp
+    <div class="w-full grid grid-cols-1 sm:grid-cols-2 {{ $hasAdvance ? 'xl:grid-cols-5' : 'xl:grid-cols-4' }} gap-4 !mt-4">
         <div class="lc-stat-card">
             <div class="lc-stat-label">Total billed</div>
             <div class="lc-stat-value">{{ $summary['total_billed'] }}</div>
@@ -108,6 +112,17 @@
             <div class="lc-stat-label">Unpaid ({{ $summary['unpaid_count'] }})</div>
             <div class="lc-stat-value unpaid">{{ $summary['total_unpaid'] }}</div>
         </div>
+        @if ($hasAdvance)
+            <div class="lc-stat-card">
+                <div class="lc-stat-label">Advance</div>
+                @if (($clientAdvance['cents'] ?? 0) > 0)
+                    <div class="lc-stat-value">{{ $clientAdvance['formatted'] }}</div>
+                @endif
+                @foreach ($clientAdvance['others'] ?? [] as $otherAdvance)
+                    <div class="lc-stat-value">{{ $otherAdvance }}</div>
+                @endforeach
+            </div>
+        @endif
         <div class="lc-stat-card">
             <div class="lc-stat-label">Shareable report</div>
             <div class="lc-report-wrap">
@@ -134,12 +149,60 @@
         </div>
     </div>
 
-    {{-- Billing periods --}}
+    {{-- Billing periods and entered bills --}}
     <div class="w-full content-card min-w-0 !mt-4">
-        <div class="lc-section-heading !mb-3">
-            <span class="material-symbols-outlined text-[var(--primary-color)] !text-xl">date_range</span>
-            <h3>Billing Periods</h3>
-        </div>
+        @if ($outsideBills->isNotEmpty() || $manualBills->isNotEmpty())
+            <div class="lc-billing-tabs" role="tablist" aria-label="Billing">
+                <button type="button"
+                    class="lc-billing-tab is-active"
+                    id="lc-tab-periods"
+                    role="tab"
+                    aria-selected="true"
+                    aria-controls="lc-periods-panel"
+                    data-lc-billing-tab="periods">
+                    Billing periods
+                </button>
+                @if ($manualBills->isNotEmpty())
+                    <button type="button"
+                        class="lc-billing-tab"
+                        id="lc-tab-manual"
+                        role="tab"
+                        aria-selected="false"
+                        aria-controls="lc-manual-panel"
+                        data-lc-billing-tab="manual">
+                        Manual billing
+                    </button>
+                @endif
+                @if ($outsideBills->isNotEmpty())
+                    <button type="button"
+                        class="lc-billing-tab"
+                        id="lc-tab-outside"
+                        role="tab"
+                        aria-selected="false"
+                        aria-controls="lc-outside-panel"
+                        data-lc-billing-tab="outside">
+                        Outside links
+                    </button>
+                @endif
+            </div>
+            @if ($manualBills->isNotEmpty())
+                <div id="lc-manual-panel" role="tabpanel" aria-labelledby="lc-tab-manual" hidden>
+                    @include('admin.local-clients.partials.manual-bills-list')
+                </div>
+            @endif
+            @if ($outsideBills->isNotEmpty())
+                <div id="lc-outside-panel" role="tabpanel" aria-labelledby="lc-tab-outside" hidden>
+                    @include('admin.local-clients.partials.outside-links-list')
+                </div>
+            @endif
+        @else
+            <div class="lc-section-heading !mb-3">
+                <span class="material-symbols-outlined text-[var(--primary-color)] !text-xl">date_range</span>
+                <h3>Billing Periods</h3>
+            </div>
+        @endif
+
+        <div id="lc-periods-panel" role="tabpanel" @if ($outsideBills->isNotEmpty() || $manualBills->isNotEmpty()) aria-labelledby="lc-tab-periods" @endif>
         <p class="lc-help-text !mb-5">
             Record an installment against the open balance, or mark the whole period paid. An installment pays the oldest campaigns first. A campaign that is only partly covered becomes semi paid.
         </p>
@@ -289,10 +352,15 @@
                 {{ $periods->links() }}
             </div>
         @endif
+        </div>
     </div>
 
     @include('admin.local-clients.partials.installment-modal')
     @include('admin.local-clients.partials.manual-billing-modal')
+    @include('admin.local-clients.partials.outside-links-modal')
+    @if ($outsideBills->isNotEmpty())
+        @include('admin.local-clients.partials.outside-links-details-modal')
+    @endif
     @foreach ($periods as $period)
         @include('admin.local-clients.partials.mark-period-unpaid-modal', ['period' => $period, 'localClient' => $localClient])
     @endforeach
@@ -302,6 +370,41 @@
 @endsection
 
 @push('scripts')
+    <script>
+        (function () {
+            const tabs = document.querySelectorAll('[data-lc-billing-tab]');
+            if (!tabs.length) {
+                return;
+            }
+
+            const panels = {
+                periods: document.getElementById('lc-periods-panel'),
+                manual: document.getElementById('lc-manual-panel'),
+                outside: document.getElementById('lc-outside-panel'),
+            };
+
+            function selectTab(name) {
+                tabs.forEach(function (tab) {
+                    const selected = tab.getAttribute('data-lc-billing-tab') === name;
+                    tab.classList.toggle('is-active', selected);
+                    tab.setAttribute('aria-selected', selected ? 'true' : 'false');
+                });
+                Object.keys(panels).forEach(function (key) {
+                    const panel = panels[key];
+                    if (!panel) {
+                        return;
+                    }
+                    panel.hidden = key !== name;
+                });
+            }
+
+            tabs.forEach(function (tab) {
+                tab.addEventListener('click', function () {
+                    selectTab(tab.getAttribute('data-lc-billing-tab'));
+                });
+            });
+        })();
+    </script>
     <script>
         function unpaidRows(form) {
             return Array.prototype.slice.call(form.querySelectorAll('[data-lc-unpaid-row]'));

@@ -13,8 +13,10 @@ class LocalClientManualBilling extends Model
     protected $fillable = [
         'local_client_id',
         'campaign_no',
+        'entry_kind',
         'report_token',
         'billing_campaign_type',
+        'quantity',
         'post_links',
         'keyword',
         'target_url',
@@ -30,11 +32,26 @@ class LocalClientManualBilling extends Model
     ];
 
     protected $casts = [
+        'quantity' => 'integer',
         'billing_total' => 'decimal:2',
         'billing_amount_paid' => 'decimal:2',
         'billing_snapshot' => 'array',
         'billing_paid_at' => 'datetime',
     ];
+
+    public function isOutside(): bool
+    {
+        return (string) $this->entry_kind === 'outside';
+    }
+
+    public function typeLabel(): string
+    {
+        if ($this->isOutside()) {
+            return 'Outside links · '.$this->kindLabel();
+        }
+
+        return self::TYPE_LABEL;
+    }
 
     public function localClient(): BelongsTo
     {

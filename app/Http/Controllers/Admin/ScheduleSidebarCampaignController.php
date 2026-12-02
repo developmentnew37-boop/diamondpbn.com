@@ -853,8 +853,14 @@ class ScheduleSidebarCampaignController extends Controller
         $canPublishRemaining = $remainingPublishableCount > 0
             && ! in_array((string) $campaign->status, ['paused', 'cancelled'], true);
 
-        $remainingRetryCount = $remainingPublishableCount;
-        $canRetryRemaining = $canPublishRemaining;
+        if ($isConvertedLiveCampaign) {
+            $remainingRetryCount = BulkRetryScheduleSidebarCampaignTasksJob::convertedRemainingQuery((int) $campaign->id)->count();
+            $canRetryRemaining = $remainingRetryCount > 0
+                && ! in_array((string) $campaign->status, ['paused', 'cancelled'], true);
+        } else {
+            $remainingRetryCount = $remainingPublishableCount;
+            $canRetryRemaining = $canPublishRemaining;
+        }
 
         return view(
             'admin.campaigns.pbn-sidebar.view-schedule-campaign',
@@ -1300,16 +1306,21 @@ class ScheduleSidebarCampaignController extends Controller
             return back()->with('cus__error', 'Cannot retry while the campaign is paused or cancelled.');
         }
 
-        $remaining = BulkRetryScheduleSidebarCampaignTasksJob::retryableQuery((int) $campaign->id, true)->count();
+        $isConvertedLiveCampaign = filled($campaign->converted_from_sidebar_campaign_id);
+        $remaining = $isConvertedLiveCampaign
+            ? BulkRetryScheduleSidebarCampaignTasksJob::convertedRemainingQuery((int) $campaign->id)->count()
+            : BulkRetryScheduleSidebarCampaignTasksJob::retryableQuery((int) $campaign->id, true)->count();
         if ($remaining < 1) {
             return back()->with('cus__error', 'No remaining tasks to retry.');
         }
 
         BulkRetryScheduleSidebarCampaignTasksJob::dispatch([(int) $campaign->id], true);
 
+        $worker = $isConvertedLiveCampaign ? 'sidebar_campaign_conversions' : 'scheduled_sidebar_campaigns';
+
         return back()->with(
             'cus__success',
-            $remaining.' remaining task(s) queued for retry. Run the scheduled_sidebar_campaigns queue worker to process them.'
+            $remaining.' remaining task(s) queued for retry. Run the '.$worker.' queue worker to process them.'
         );
     }
 

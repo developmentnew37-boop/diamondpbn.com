@@ -47,6 +47,36 @@ class BulkRetryScheduleCampaignPostsJob implements ShouldQueue
         return $query->where('status', 'failed');
     }
 
+    /**
+     * Failed, stuck publishing, or queued rows whose slot day is already due.
+     * Future Waiting rows and successful published rows are left out.
+     */
+    public static function convertedRemainingQuery(int $campaignId): Builder
+    {
+        $today = now()->toDateString();
+
+        return ScheduleCampaignPost::query()
+            ->where('schedule_campaign_id', $campaignId)
+            ->where('is_converted_live', true)
+            ->where(function (Builder $query) use ($today) {
+                $query->where('conversion_phase', 'failed')
+                    ->orWhere('status', 'failed')
+                    ->orWhere('status', 'publishing')
+                    ->orWhere(function (Builder $due) use ($today) {
+                        $due->where('status', 'queued')
+                            ->where(function (Builder $slot) use ($today) {
+                                $slot->whereNull('schedule_at')
+                                    ->orWhereDate('schedule_at', '<=', $today);
+                            });
+                    });
+            })
+            ->where(function (Builder $query) {
+                $query->where('status', '!=', 'success')
+                    ->orWhereNull('conversion_phase')
+                    ->orWhereNotIn('conversion_phase', ['published', 'scheduled_publish']);
+            });
+    }
+
     public function handle(ScheduleCampaignTargetCounterService $counters): void
     {
         $totalRetried = 0;
@@ -71,7 +101,9 @@ class BulkRetryScheduleCampaignPostsJob implements ShouldQueue
 
             $isConvertedCampaign = filled($campaign->converted_from_campaign_id);
 
-            if ($this->includeStuck) {
+            if ($this->includeStuck && $isConvertedCampaign) {
+                $failedPosts = self::convertedRemainingQuery((int) $campaignId)->get();
+            } elseif ($this->includeStuck) {
                 $failedPosts = self::retryableQuery((int) $campaignId, true)->get();
             } else {
                 $failedPosts = ScheduleCampaignPost::where('schedule_campaign_id', $campaignId)

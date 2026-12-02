@@ -565,6 +565,153 @@ class LocalClientPaymentService
     }
 
     /**
+     * Put receipt money that is not on a campaign onto the oldest unpaid campaigns
+     * in that receipt's currency. The receipt row is not replaced.
+     */
+    public function applyUnallocatedInstallments(LocalClient $client): void
+    {
+        if (! Schema::hasTable('local_client_installments') || ! Schema::hasTable('local_client_installment_allocations')) {
+            return;
+        }
+
+        DB::transaction(function () use ($client) {
+            $this->lockClient($client);
+
+            $receipts = LocalClientInstallment::query()
+                ->where('local_client_id', $client->id)
+                ->orderBy('created_at')
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->get();
+
+            foreach ($receipts as $receipt) {
+                $receipt->load('allocations');
+                $remaining = $this->unallocatedCents($receipt);
+                if ($remaining <= 0) {
+                    continue;
+                }
+
+                $currency = strtoupper((string) $receipt->currency);
+                $items = array_values(array_filter(
+                    $this->collectOpenItems($client),
+                    fn (array $item) => $item['currency'] === $currency && $item['due_cents'] > 0,
+                ));
+                $paidAt = now();
+
+                foreach ($items as $item) {
+                    if ($remaining <= 0) {
+                        break;
+                    }
+
+                    $apply = min($remaining, $item['due_cents']);
+                    if ($apply <= 0) {
+                        continue;
+                    }
+
+                    $resulting = $item['collected_cents'] + $apply;
+                    $newStatus = $resulting >= $item['total_cents'] ? 'paid' : 'semi_paid';
+                    $resultingCents = $newStatus === 'paid' ? $item['total_cents'] : $resulting;
+
+                    $this->applyCollectedState(
+                        $item['model'],
+                        $resultingCents,
+                        $item['total_cents'],
+                        $paidAt,
+                        $receipt->admin_id ? (int) $receipt->admin_id : null,
+                        null,
+                    );
+
+                    LocalClientInstallmentAllocation::query()->create([
+                        'installment_id' => $receipt->id,
+                        'billable_type' => $item['billable_type'],
+                        'billable_id' => $item['billable_id'],
+                        'deleted_campaign_billing_id' => $item['deleted_campaign_billing_id'],
+                        'campaign_no' => $item['campaign_no'],
+                        'amount' => self::fromCents($apply),
+                        'previous_collected_amount' => self::fromCents($item['collected_cents']),
+                        'resulting_collected_amount' => self::fromCents($resultingCents),
+                        'billing_total' => self::fromCents($item['total_cents']),
+                        'old_status' => $item['status'],
+                        'new_status' => $newStatus,
+                        'created_at' => $paidAt,
+                    ]);
+
+                    if ($receipt->admin_id && Schema::hasTable('local_client_payment_events')) {
+                        $this->writePaymentEvent(
+                            $item['billable_type'],
+                            $item['billable_id'],
+                            (int) $client->id,
+                            $item['campaign_no'],
+                            $item['status'],
+                            $newStatus,
+                            null,
+                            (int) $receipt->admin_id,
+                            $paidAt,
+                        );
+                    }
+
+                    $remaining -= $apply;
+                }
+            }
+        });
+    }
+
+    /**
+     * Money from this client's receipts that is not sitting on a campaign.
+     *
+     * @return array{currency: string, amount: string, formatted: string, cents: int, others: list<string>}
+     */
+    public function advanceSummary(LocalClient $client): array
+    {
+        $currency = strtoupper((string) $client->default_currency);
+        $empty = [
+            'currency' => $currency,
+            'amount' => '0.00',
+            'formatted' => '',
+            'cents' => 0,
+            'others' => [],
+        ];
+
+        if (! Schema::hasTable('local_client_installments') || ! Schema::hasTable('local_client_installment_allocations')) {
+            return $empty;
+        }
+
+        $remainders = [];
+        $receipts = LocalClientInstallment::query()
+            ->where('local_client_id', $client->id)
+            ->with('allocations')
+            ->orderBy('id')
+            ->get();
+
+        foreach ($receipts as $receipt) {
+            $cents = $this->unallocatedCents($receipt);
+            if ($cents <= 0) {
+                continue;
+            }
+
+            $receiptCurrency = strtoupper((string) $receipt->currency);
+            $remainders[$receiptCurrency] = ($remainders[$receiptCurrency] ?? 0) + $cents;
+        }
+
+        ksort($remainders);
+        $defaultCents = $remainders[$currency] ?? 0;
+        unset($remainders[$currency]);
+
+        $others = [];
+        foreach ($remainders as $code => $cents) {
+            $others[] = CurrencyFormatter::format(self::fromCents($cents), $code);
+        }
+
+        return [
+            'currency' => $currency,
+            'amount' => self::fromCents($defaultCents),
+            'formatted' => $defaultCents > 0 ? CurrencyFormatter::format(self::fromCents($defaultCents), $currency) : '',
+            'cents' => $defaultCents,
+            'others' => $others,
+        ];
+    }
+
+    /**
      * Move installment money that no longer fits on a campaign after its bill decreases.
      */
     public function reallocateInstallmentSurplus(Model $campaign, int $surplusCents, ?Admin $admin = null): void
@@ -826,6 +973,16 @@ class LocalClientPaymentService
         $cents = abs($cents);
 
         return ($negative ? '-' : '').intdiv($cents, 100).'.'.str_pad((string) ($cents % 100), 2, '0', STR_PAD_LEFT);
+    }
+
+    private function unallocatedCents(LocalClientInstallment $receipt): int
+    {
+        $allocated = 0;
+        foreach ($receipt->allocations as $allocation) {
+            $allocated += self::toCents($allocation->amount);
+        }
+
+        return self::toCents($receipt->amount) - $allocated;
     }
 
     private function campaignHasInstallmentAllocation(Model $campaign): bool

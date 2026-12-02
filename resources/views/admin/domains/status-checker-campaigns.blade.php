@@ -153,7 +153,15 @@
                                         <td class="!px-4 !py-3 text-green-700">{{ (int) $run->connected_count }}</td>
                                         <td class="!px-4 !py-3 text-red-700">{{ (int) $run->disconnected_count }}</td>
                                         <td class="!px-4 !py-3">
-                                            <a class="sc-link-btn" href="{{ route('admin.domain.status-checker.campaigns.show', $run->uuid) }}">Preview</a>
+                                            <div class="flex flex-wrap items-center gap-2">
+                                                <a class="sc-link-btn" href="{{ route('admin.domain.status-checker.campaigns.show', $run->uuid) }}">Preview</a>
+                                                @if ($run->status === 'completed' && (int) $run->disconnected_count > 0)
+                                                    <form method="POST" action="{{ route('admin.domain.status-checker.retry', $run->uuid) }}">
+                                                        @csrf
+                                                        <button type="submit" class="sc-link-btn">Retry failed ({{ (int) $run->disconnected_count }})</button>
+                                                    </form>
+                                                @endif
+                                            </div>
                                         </td>
                                     </tr>
                                 @endforeach

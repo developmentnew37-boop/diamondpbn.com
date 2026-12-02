@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Admin\LocalClient;
 use App\Models\Admin\LocalClientManualBilling;
 use App\Services\LocalClientBillingReportService;
+use App\Services\LocalClientPaymentService;
 use App\Services\LocalClientPriceMatrixService;
 use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Http\Request;
@@ -58,10 +59,16 @@ class LocalClientBillingReportController extends Controller
 
     private function manualBill(int $manualBilling, string $token): LocalClientManualBilling
     {
-        return LocalClientManualBilling::query()
+        $bill = LocalClientManualBilling::query()
             ->whereKey($manualBilling)
             ->where('report_token', $token)
             ->firstOrFail();
+
+        if ($bill->isOutside()) {
+            abort(404);
+        }
+
+        return $bill;
     }
 
     public function show(int $id, string $token, Request $request, LocalClientBillingReportService $reportService)
@@ -81,8 +88,10 @@ class LocalClientBillingReportController extends Controller
         $filters = $payload['filters'];
         $format = $request->string('format', 'pdf')->toString();
 
+        $clientAdvance = $payload['clientAdvance'];
+
         if ($format === 'pdf') {
-            $pdf = Pdf::loadView('admin.local-clients.billing-report-export-pdf', compact('client', 'campaigns', 'summary', 'overallOutstanding', 'filters'));
+            $pdf = Pdf::loadView('admin.local-clients.billing-report-export-pdf', compact('client', 'campaigns', 'summary', 'overallOutstanding', 'filters', 'clientAdvance'));
             $pdf->setPaper('A4', 'portrait');
 
             return $pdf->download('client-billing-'.$client->id.'.pdf');
@@ -170,6 +179,7 @@ class LocalClientBillingReportController extends Controller
             ? $matrixService->buildGridForRateList($client->rateList)
             : $matrixService->buildGrid($client);
         $rateSourceLabel = $client->rateList?->name ?? 'Custom rates';
+        $clientAdvance = app(LocalClientPaymentService::class)->advanceSummary($client);
 
         return compact(
             'client',
@@ -188,6 +198,7 @@ class LocalClientBillingReportController extends Controller
             'monthFilterOptions',
             'rateMatrix',
             'rateSourceLabel',
+            'clientAdvance',
         );
     }
 

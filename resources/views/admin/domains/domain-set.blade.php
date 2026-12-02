@@ -128,24 +128,23 @@
                                 @endif
                             </select>
                         </div>
-                        <div class="w-full sm:flex-1 sm:min-w-0">
-                            {{-- {{ route('admin.domain.category.delete') }} --}}
+                        <div class="w-full sm:w-auto shrink-0">
                             <form action="{{ route('admin.set.delete') }}"
-                                class="w-full flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:gap-2" method="post">
+                                class="w-full flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-2" method="post">
                                 @csrf
-                                <select name="actions" id=""
-                                    class="bg-gray-100 border border-gray-200 !p-3 text-sm w-full sm:flex-1 sm:min-w-[10rem] rounded outline-none focus:border-orange-600">
-                                    <option value="">Bulk actions</option>
-                                    <option value="1">Delete</option>
-                                </select>
+                                <div class="w-full sm:w-44 shrink-0">
+                                    <select name="actions" id=""
+                                        class="bg-gray-100 border border-gray-200 !w-full !p-3 text-sm rounded outline-none focus:border-orange-600">
+                                        <option value="">Bulk actions</option>
+                                        <option value="1">Delete</option>
+                                    </select>
+                                </div>
                                 <input type="hidden" name="bulk_ids" id="valHolders">
                                 <button type="submit"
                                     class="flex !p-3 !px-4 text-sm font-normal justify-center duration:600 transition-all bg-[var(--sidebar-bg)] hover:bg-[var(--primary-color)] text-white rounded cursor-pointer shrink-0 w-full sm:w-auto">
                                     Apply
                                 </button>
                             </form>
-
-
                         </div>
                     </div>
                     <div class="w-full lg:w-auto lg:max-w-md xl:max-w-lg flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-stretch lg:items-center lg:justify-end lg:shrink-0 min-w-0">

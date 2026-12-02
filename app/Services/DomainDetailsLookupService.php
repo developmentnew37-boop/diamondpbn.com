@@ -61,6 +61,7 @@ class DomainDetailsLookupService
 
         return [
             'found' => true,
+            'id' => (int) $domain->id,
             'name' => (string) $domain->name,
             'category' => $this->categoryName($domain),
             'added_by' => $this->adminName($domain),

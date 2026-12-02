@@ -179,6 +179,9 @@ class LocalClientBillingService
         $result = $this->calculate($client, $type, $domainIds);
 
         DB::transaction(fn () => $this->applyToCampaign($campaign, $result, $client, $currency));
+
+        app(LocalClientPaymentService::class)->applyUnallocatedInstallments($client);
+        $campaign->refresh();
     }
 
     /**
@@ -435,38 +438,37 @@ class LocalClientBillingService
             $result = $this->calculate($client, $type, $domainIds);
             $this->applyToCampaign($campaign, $result, $client, $currency);
 
-            if (! $preserveCollected) {
-                return;
+            if ($preserveCollected) {
+                $newTotal = round((float) $campaign->billing_total, 2);
+                $alreadyPaid = round((float) $collected, 2);
+
+                if ($newTotal > $alreadyPaid) {
+                    $campaign->forceFill([
+                        'billing_amount_paid' => number_format($alreadyPaid, 2, '.', ''),
+                        'billing_payment_status' => 'semi_paid',
+                        'billing_paid_at' => $paidAt,
+                        'billing_paid_by_admin_id' => $paidBy,
+                    ])->save();
+                } else {
+                    $campaign->forceFill([
+                        'billing_amount_paid' => null,
+                        'billing_payment_status' => 'paid',
+                        'billing_paid_at' => $paidAt ?? now(),
+                        'billing_paid_by_admin_id' => $paidBy,
+                    ])->save();
+
+                    $surplusCents = LocalClientPaymentService::toCents($alreadyPaid) - LocalClientPaymentService::toCents($newTotal);
+                    if ($surplusCents > 0) {
+                        app(LocalClientPaymentService::class)->reallocateInstallmentSurplus(
+                            $campaign->fresh(),
+                            $surplusCents,
+                        );
+                    }
+                }
             }
 
-            $newTotal = round((float) $campaign->billing_total, 2);
-            $alreadyPaid = round((float) $collected, 2);
-
-            if ($newTotal > $alreadyPaid) {
-                $campaign->forceFill([
-                    'billing_amount_paid' => number_format($alreadyPaid, 2, '.', ''),
-                    'billing_payment_status' => 'semi_paid',
-                    'billing_paid_at' => $paidAt,
-                    'billing_paid_by_admin_id' => $paidBy,
-                ])->save();
-
-                return;
-            }
-
-            $campaign->forceFill([
-                'billing_amount_paid' => null,
-                'billing_payment_status' => 'paid',
-                'billing_paid_at' => $paidAt ?? now(),
-                'billing_paid_by_admin_id' => $paidBy,
-            ])->save();
-
-            $surplusCents = LocalClientPaymentService::toCents($alreadyPaid) - LocalClientPaymentService::toCents($newTotal);
-            if ($surplusCents > 0) {
-                app(LocalClientPaymentService::class)->reallocateInstallmentSurplus(
-                    $campaign->fresh(),
-                    $surplusCents,
-                );
-            }
+            app(LocalClientPaymentService::class)->applyUnallocatedInstallments($client);
+            $campaign->refresh();
         });
     }
 

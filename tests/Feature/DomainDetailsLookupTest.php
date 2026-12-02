@@ -223,6 +223,7 @@ class DomainDetailsLookupTest extends TestCase
             ->assertSee('News pack')
             ->assertSee('Agent online')
             ->assertSee('7.8.0')
+            ->assertSee(route('admin.domain.edit', $domain->id), false)
             ->assertDontSee('secret-domain-api-key-9f3a')
             ->assertDontSee('203.0.113.44')
             ->assertDontSee('Spam score')
@@ -318,6 +319,7 @@ class DomainDetailsLookupTest extends TestCase
         $this->get(route('admin.domain.details', ['domain' => 'missing.test']))
             ->assertOk()
             ->assertSee('This domain is not in the inventory.')
+            ->assertDontSee('class="domain-details-edit"', false)
             ->assertDontSee('secret-domain-api-key-9f3a');
     }
 

@@ -7,6 +7,7 @@ use App\Models\Admin;
 use App\Models\Admin\LocalClient;
 use App\Models\Admin\LocalClientBillingPeriod;
 use App\Models\Admin\LocalClientInstallment;
+use App\Models\Admin\LocalClientManualBilling;
 use App\Models\Admin\LocalClientRateList;
 use App\Services\LocalClientBillingPeriodService;
 use App\Services\LocalClientBillingReportService;
@@ -101,6 +102,19 @@ class LocalClientController extends Controller
         LocalClientBillingPeriodService $periodService,
         LocalClientPaymentService $paymentService,
     ) {
+        $clientAdvance = [
+            'currency' => strtoupper((string) $localClient->default_currency),
+            'amount' => '0.00',
+            'formatted' => '',
+            'cents' => 0,
+            'others' => [],
+        ];
+
+        if (Schema::hasTable('local_client_installments') && Schema::hasTable('local_client_installment_allocations')) {
+            $paymentService->applyUnallocatedInstallments($localClient);
+            $clientAdvance = $paymentService->advanceSummary($localClient);
+        }
+
         $campaigns = $reportService->campaignsForClient($localClient);
         $summary = $reportService->formatSummaryForCurrency($campaigns, $localClient->default_currency);
         $covered = Schema::hasTable('local_client_installment_allocations')
@@ -131,6 +145,23 @@ class LocalClientController extends Controller
         }
 
         $installmentFormToken = $this->installmentFormToken($localClient);
+        $outsideBills = collect();
+        $manualBills = collect();
+
+        if (Schema::hasTable('local_client_manual_billings')) {
+            $enteredBills = LocalClientManualBilling::query()
+                ->where('local_client_id', $localClient->id)
+                ->orderByDesc('id');
+
+            if (Schema::hasColumn('local_client_manual_billings', 'entry_kind')) {
+                $outsideBills = (clone $enteredBills)->where('entry_kind', 'outside')->get();
+                $manualBills = (clone $enteredBills)->where(function ($query) {
+                    $query->where('entry_kind', 'manual')->orWhereNull('entry_kind');
+                })->get();
+            } else {
+                $manualBills = $enteredBills->get();
+            }
+        }
 
         return view('admin.local-clients.show', compact(
             'localClient',
@@ -139,6 +170,9 @@ class LocalClientController extends Controller
             'periods',
             'openBalance',
             'installmentFormToken',
+            'outsideBills',
+            'manualBills',
+            'clientAdvance',
         ));
     }
 
@@ -273,6 +307,80 @@ class LocalClientController extends Controller
         return back()->with(
             'cus__success',
             "Manual campaign {$bill->campaign_no} saved as {$statusLabel} for {$formatted}.",
+        );
+    }
+
+    public function storeOutsideBilling(
+        Request $request,
+        LocalClient $localClient,
+        LocalClientManualBillingService $manualBillingService,
+    ) {
+        $request->merge([
+            'outside_campaign_no' => trim($request->string('outside_campaign_no')->toString()),
+            'outside_keyword' => trim($request->string('outside_keyword')->toString()),
+            'outside_url' => trim($request->string('outside_url')->toString()),
+            'outside_post_links' => trim($request->string('outside_post_links')->toString()),
+        ]);
+
+        $validated = $request->validate([
+            'outside_campaign_no' => 'required|string|max:191',
+            'outside_campaign_type' => 'required|string|in:'.implode(',', LocalClientManualBillingService::KINDS),
+            'outside_payment_status' => 'required|string|in:paid,unpaid',
+            'outside_quantity' => 'required|integer|min:1',
+            'outside_total' => 'required|numeric|min:0.01|max:9999999999.99',
+            'outside_post_links' => 'nullable|string|max:50000',
+            'outside_keyword' => 'nullable|string|max:50000',
+            'outside_url' => 'nullable|string|max:50000',
+        ]);
+
+        try {
+            $bill = $manualBillingService->createOutside(
+                $localClient,
+                Auth::guard('admin')->user(),
+                [
+                    'campaign_no' => $validated['outside_campaign_no'],
+                    'campaign_type' => $validated['outside_campaign_type'],
+                    'payment_status' => $validated['outside_payment_status'],
+                    'quantity' => $validated['outside_quantity'],
+                    'total' => $validated['outside_total'],
+                    'post_links' => $validated['outside_post_links'] ?? null,
+                    'keyword' => $validated['outside_keyword'] ?? null,
+                    'url' => $validated['outside_url'] ?? null,
+                ],
+            );
+        } catch (ValidationException $exception) {
+            $mapped = [];
+            foreach ($exception->errors() as $field => $messages) {
+                $mapped['outside_'.$field] = $messages;
+            }
+
+            throw ValidationException::withMessages($mapped);
+        }
+
+        $formatted = CurrencyFormatter::format($bill->billing_total, $bill->billing_currency);
+        $statusLabel = $bill->billing_payment_status === 'paid' ? 'paid' : 'unpaid';
+
+        return back()->with(
+            'cus__success',
+            "Outside links {$bill->campaign_no} saved as {$statusLabel} for {$formatted}.",
+        );
+    }
+
+    public function destroyManualBilling(
+        LocalClient $localClient,
+        LocalClientManualBilling $bill,
+        LocalClientManualBillingService $manualBillingService,
+    ) {
+        if ((int) $bill->local_client_id !== (int) $localClient->id) {
+            abort(404);
+        }
+
+        $name = $bill->campaign_no;
+        $manualBillingService->delete($localClient, $bill);
+
+        return back()->with(
+            'cus__success',
+            "Removed {$name} from billing.",
         );
     }
 

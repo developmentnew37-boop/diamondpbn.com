@@ -663,8 +663,9 @@ class LocalClientBillingReportService
             $rows->push([
                 'id' => $bill->id,
                 'type' => $bill->reportTypeKey(),
-                'type_label' => LocalClientManualBilling::TYPE_LABEL,
+                'type_label' => $bill->typeLabel(),
                 'campaign_no' => $bill->campaign_no,
+                'quantity' => $bill->quantity,
                 'created_at' => $bill->created_at?->toDateTimeString(),
                 'billing_total' => $bill->billing_total,
                 'billing_amount_paid' => $bill->billing_amount_paid,
@@ -676,12 +677,12 @@ class LocalClientBillingReportService
                 'billing_currency' => $bill->billing_currency,
                 'billing_payment_status' => $bill->billing_payment_status,
                 'billing_paid_at' => $bill->billing_paid_at?->toDateTimeString(),
-                'report_url' => filled($bill->report_token)
-                    ? route('admin.local-client.manual-billing.report', [
+                'report_url' => $bill->isOutside() || ! filled($bill->report_token)
+                    ? null
+                    : route('admin.local-client.manual-billing.report', [
                         'manualBilling' => $bill->id,
                         'token' => $bill->report_token,
-                    ])
-                    : null,
+                    ]),
                 'campaign_deleted' => false,
             ]);
         }

@@ -8,6 +8,28 @@
         body { font-family: DejaVu Sans, sans-serif; font-size: 10px; color: #111; }
         h1 { font-size: 16px; margin: 0 0 4px; }
         .muted { color: #666; margin-bottom: 14px; font-size: 10px; }
+        .advance {
+            width: 100%;
+            margin: 0 0 12px;
+            padding: 8px 10px;
+            border: 1px solid #e2e8f0;
+            border-collapse: collapse;
+        }
+        .advance td { border: none; padding: 0; vertical-align: middle; }
+        .advance-label {
+            font-size: 8px;
+            font-weight: 700;
+            letter-spacing: 0.04em;
+            text-transform: uppercase;
+            color: #64748b;
+        }
+        .advance-amount {
+            margin-top: 2px;
+            font-size: 16px;
+            font-weight: 700;
+            color: #0f172a;
+        }
+        .advance-sub { margin-top: 2px; font-size: 9px; color: #64748b; }
         .grid { width: 100%; margin-bottom: 14px; border-collapse: collapse; }
         .grid td { padding: 8px; border: 1px solid #ddd; vertical-align: top; }
         table.items {
@@ -61,6 +83,22 @@
     @endphp
 
     <h1>{{ $client->name }}</h1>
+    @if (($clientAdvance['cents'] ?? 0) > 0 || ! empty($clientAdvance['others']))
+        <table class="advance">
+            <tr>
+                <td>
+                    <div class="advance-label">Advance</div>
+                    @if (($clientAdvance['cents'] ?? 0) > 0)
+                        <div class="advance-amount">{{ $clientAdvance['formatted'] }}</div>
+                    @endif
+                    @foreach ($clientAdvance['others'] ?? [] as $otherAdvance)
+                        <div class="advance-amount">{{ $otherAdvance }}</div>
+                    @endforeach
+                    <div class="advance-sub">Held for this client, not yet on a campaign</div>
+                </td>
+            </tr>
+        </table>
+    @endif
     <div class="muted">
         Billing report · {{ $client->default_currency }}
         @if (! empty($filters['is_active']) && ! empty($filters['label']))
@@ -126,7 +164,12 @@
         <tbody>
             @foreach ($campaigns as $row)
                 <tr>
-                    <td class="col-campaign wrap">{!! $softBreak($row['campaign_no'] ?? '', 22) !!}</td>
+                    <td class="col-campaign wrap">
+                        {!! $softBreak($row['campaign_no'] ?? '', 22) !!}
+                        @if (! empty($row['quantity']))
+                            <div style="font-size: 8px; color: #555; margin-top: 2px;">Quantity {{ (int) $row['quantity'] }}</div>
+                        @endif
+                    </td>
                     <td class="col-type wrap">{{ $row['type_label'] }}</td>
                     <td class="col-date wrap">{{ $row['created_at'] }}</td>
                     <td class="col-total">

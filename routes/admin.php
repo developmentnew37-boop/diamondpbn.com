@@ -237,6 +237,9 @@ Route::prefix('admin')->name('admin.')->middleware('admin.auth')->group(function
     Route::post('/domain/status-checker/{uuid}/cancel', [DomainStatusCheckerController::class, 'cancel'])
         ->middleware('throttle:30,1')
         ->name('domain.status-checker.cancel');
+    Route::post('/domain/status-checker/{uuid}/retry', [DomainStatusCheckerController::class, 'retry'])
+        ->middleware('throttle:30,1')
+        ->name('domain.status-checker.retry');
 
     Route::get('/domain/recheck-disconnected', [DomainRecheckDisconnectedController::class, 'index'])
         ->name('domain.recheck-disconnected');
@@ -662,6 +665,10 @@ Route::prefix('admin')->name('admin.')->middleware('admin.auth')->group(function
             ->name('local-clients.manual-billing.preview');
         Route::post('/local-clients/{localClient}/manual-billings', [LocalClientController::class, 'storeManualBilling'])
             ->name('local-clients.manual-billings.store');
+        Route::post('/local-clients/{localClient}/outside-billings', [LocalClientController::class, 'storeOutsideBilling'])
+            ->name('local-clients.outside-billings.store');
+        Route::delete('/local-clients/{localClient}/manual-billings/{bill}', [LocalClientController::class, 'destroyManualBilling'])
+            ->name('local-clients.manual-billings.destroy');
         Route::delete('/local-clients/{localClient}/installments/latest', [LocalClientController::class, 'voidLatestInstallment'])
             ->name('local-clients.installments.void-latest');
         Route::delete('/local-clients/{localClient}/billing-periods/{billingPeriod}', [LocalClientController::class, 'destroyBillingPeriod'])

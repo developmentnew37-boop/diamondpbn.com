@@ -252,6 +252,23 @@
                     </details>
 
                     <div class="billing-doc-body">
+                        @if (($clientAdvance['cents'] ?? 0) > 0 || ! empty($clientAdvance['others']))
+                            <div class="billing-advance-card">
+                                <div>
+                                    <div class="billing-advance-card-label">Advance</div>
+                                    @if (($clientAdvance['cents'] ?? 0) > 0)
+                                        <div class="billing-advance-card-value">{{ $clientAdvance['formatted'] }}</div>
+                                    @endif
+                                    @foreach ($clientAdvance['others'] ?? [] as $otherAdvance)
+                                        <div class="billing-advance-card-value">{{ $otherAdvance }}</div>
+                                    @endforeach
+                                    <div class="billing-advance-card-sub">Held for this client, not yet on a campaign</div>
+                                </div>
+                                <div class="billing-advance-card-icon" aria-hidden="true">
+                                    <span class="material-symbols-outlined">account_balance_wallet</span>
+                                </div>
+                            </div>
+                        @endif
                         <div class="billing-overall-outstanding {{ $overallOutstanding['has_unpaid'] ? 'has-balance' : 'is-clear' }}">
                             <div class="billing-overall-outstanding-main">
                                 <div class="billing-overall-outstanding-label-row">
@@ -407,6 +424,9 @@
                                                     <span class="billing-campaign-no {{ $isSystemId ? 'is-system-id' : '' }}">
                                                         {{ $campaignNo }}
                                                     </span>
+                                                    @if (! empty($row['quantity']))
+                                                        <div class="billing-campaign-qty">Quantity {{ (int) $row['quantity'] }}</div>
+                                                    @endif
                                                 </td>
                                                 <td>
                                                     <span class="billing-type-badge {{ $typeBadgeClass($row['type'] ?? '') }}">
@@ -492,6 +512,9 @@
                                     <article class="billing-mobile-card">
                                         <div class="billing-mobile-card-head">
                                             <span class="billing-campaign-no {{ $isSystemId ? 'is-system-id' : '' }}">{{ $campaignNo }}</span>
+                                            @if (! empty($row['quantity']))
+                                                <div class="billing-campaign-qty">Quantity {{ (int) $row['quantity'] }}</div>
+                                            @endif
                                             <span class="billing-type-badge {{ $typeBadgeClass($row['type'] ?? '') }}">
                                                 {{ $row['type_label'] }}
                                             </span>

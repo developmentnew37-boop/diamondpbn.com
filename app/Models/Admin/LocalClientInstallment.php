@@ -3,6 +3,8 @@
 namespace App\Models\Admin;
 
 use App\Models\Admin;
+use App\Services\LocalClientPaymentService;
+use App\Support\CurrencyFormatter;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -76,13 +78,28 @@ class LocalClientInstallment extends Model
 
     public function allocationSummary(): string
     {
-        return $this->allocations
+        $parts = $this->allocations
             ->map(function (LocalClientInstallmentAllocation $allocation) {
                 $name = $allocation->campaign_no ?: 'Campaign';
                 $status = $allocation->new_status === 'paid' ? 'paid' : 'semi paid';
 
                 return $name.' '.$status;
             })
-            ->implode(', ');
+            ->all();
+
+        $allocated = 0;
+        foreach ($this->allocations as $allocation) {
+            $allocated += LocalClientPaymentService::toCents($allocation->amount);
+        }
+
+        $remainder = LocalClientPaymentService::toCents($this->amount) - $allocated;
+        if ($remainder > 0) {
+            $parts[] = 'Advance '.CurrencyFormatter::format(
+                LocalClientPaymentService::fromCents($remainder),
+                (string) $this->currency,
+            );
+        }
+
+        return implode(', ', $parts);
     }
 }

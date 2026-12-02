@@ -102,6 +102,12 @@
                 </div>
             </div>
             <div class="sc-page-header-actions">
+                @if ($check->status === 'completed' && (int) ($resultCounts['disconnected'] ?? 0) > 0)
+                    <form method="POST" action="{{ route('admin.domain.status-checker.retry', $check->uuid) }}">
+                        @csrf
+                        <button type="submit" class="sc-btn">Retry failed ({{ (int) $resultCounts['disconnected'] }})</button>
+                    </form>
+                @endif
                 @if ($check->isFinished())
                     <a href="{{ route('admin.domain.status-checker.export', $check->uuid) }}" class="sc-btn">Download Excel</a>
                 @else
@@ -120,6 +126,11 @@
                 @if (session('cus__success'))
                     <div class="!p-4 text-sm rounded bg-green-100 text-green-700">
                         <span class="font-medium">{{ session('cus__success') }}</span>
+                    </div>
+                @endif
+                @if (session('cus__error'))
+                    <div class="!p-4 text-sm rounded bg-red-100 text-red-700">
+                        <span class="font-medium">{{ session('cus__error') }}</span>
                     </div>
                 @endif
 

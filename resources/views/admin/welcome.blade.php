@@ -510,7 +510,7 @@
 @endsection
 
 @push('scripts')
-    <script src="https://cdn.jsdelivr.net/npm/apexcharts" defer></script>
+    <script src="https://cdn.jsdelivr.net/npm/apexcharts@5.3.5/dist/apexcharts.min.js" defer></script>
     <script>
         let chartData = @json($chartData);
         let articleUsage = @json($articleUsage);
@@ -520,7 +520,13 @@
         const dashboardCampaignsUrl = @json(route('admin.dashboard.campaigns'));
         const domainIndexBaseUrl = @json(route('admin.domain.index'));
 
-        const kFmt = (val) => (val === 0 ? "0" : val < 1000 ? val.toString() : `${Math.round(val/1000)}K`);
+        const kFmt = (val) => {
+            const n = Number(val);
+            if (!Number.isFinite(n) || n === 0) {
+                return "0";
+            }
+            return n < 1000 ? String(Math.round(n)) : `${Math.round(n / 1000)}K`;
+        };
         const numFmt = (val) => Number(val || 0).toLocaleString();
         const escapeHtml = (value) => String(value ?? '')
             .replace(/&/g, '&amp;')
@@ -531,6 +537,9 @@
         let mainChart = null;
         let usageChart = null;
         let languageChart = null;
+        let mainChartReady = Promise.resolve();
+        let usageChartReady = Promise.resolve();
+        let languageChartReady = Promise.resolve();
 
         const mainChartOptions = () => ({
             chart: {
@@ -582,7 +591,7 @@
                 tickAmount: 7,
                 labels: {
                     style: { fontFamily: "Outfit, sans-serif" },
-                    formatter: (val) => kFmt(Math.round(val)),
+                    formatter: (val) => kFmt(val),
                 },
             },
             plotOptions: { bar: { columnWidth: "26%", borderRadius: 6 } },
@@ -685,43 +694,58 @@
                 formatter: (val, opts) => opts.w.config.series[opts.seriesIndex],
             },
             tooltip: {
-                y: { formatter: (val) => val.toLocaleString() + ' articles' }
+                y: { formatter: (val) => `${Number(val || 0).toLocaleString()} articles` }
             }
         });
+
+        function settleChart(promise) {
+            return Promise.resolve(promise).catch(() => {});
+        }
 
         function renderMainCharts() {
             const mainChartEl = document.querySelector("#pbncampaigns-data");
             if (mainChartEl && window.ApexCharts) {
-                if (mainChart) {
-                    mainChart.updateOptions(mainChartOptions());
-                } else {
+                if (!mainChart) {
                     mainChart = new ApexCharts(mainChartEl, mainChartOptions());
-                    mainChart.render();
+                    mainChartReady = settleChart(mainChart.render());
+                } else {
+                    const chart = mainChart;
+                    mainChartReady = mainChartReady.then(() => chart.updateOptions(mainChartOptions())).catch(() => {});
                 }
             }
 
             const articlesChartEl = document.querySelector("#articlesChart");
             if (articlesChartEl && window.ApexCharts) {
-                if (usageChart) {
-                    usageChart.updateOptions(usageChartOptions());
-                } else {
+                if (!usageChart) {
                     usageChart = new ApexCharts(articlesChartEl, usageChartOptions());
-                    usageChart.render();
+                    usageChartReady = settleChart(usageChart.render());
+                } else {
+                    const chart = usageChart;
+                    usageChartReady = usageChartReady.then(() => chart.updateOptions(usageChartOptions())).catch(() => {});
                 }
+            }
+        }
+
+        function destroyLanguageChart() {
+            const chart = languageChart;
+            languageChart = null;
+            if (!chart) {
+                return Promise.resolve();
+            }
+            try {
+                return Promise.resolve(chart.destroy()).catch(() => {});
+            } catch (error) {
+                return Promise.resolve();
             }
         }
 
         function renderLanguageChart() {
             const langChartEl = document.querySelector("#articlesByLanguageChart");
-            if (!langChartEl || !window.ApexCharts || !articlesByLanguage.data.length) {
-                return;
-            }
-            if (languageChart) {
-                languageChart.updateOptions(languageChartOptions());
+            if (!langChartEl || !window.ApexCharts || !articlesByLanguage.data || !articlesByLanguage.data.length) {
                 return;
             }
             languageChart = new ApexCharts(langChartEl, languageChartOptions());
-            languageChart.render();
+            languageChartReady = settleChart(languageChart.render());
         }
 
         function applyDashboardData(data) {
@@ -759,15 +783,19 @@
                 if (memberEl) memberEl.textContent = numFmt(data.userRoleCounts.member);
             }
 
-            renderLanguageSection(articlesByLanguage);
-            if (typeof window.renderCampaigns === 'function') {
-                window.renderCampaigns(data.campaigns || [], '/admin/campaign/');
-            }
-            renderDomainCategories(data.domainCategories || []);
-            renderMainCharts();
-            renderLanguageChart();
-
-            document.getElementById('pbn-analytics-section')?.classList.remove('opacity-80');
+            languageChartReady
+                .then(() => destroyLanguageChart())
+                .catch(() => {})
+                .then(() => {
+                    renderLanguageSection(articlesByLanguage);
+                    if (typeof window.renderCampaigns === 'function') {
+                        window.renderCampaigns(data.campaigns || [], '/admin/campaign/');
+                    }
+                    renderDomainCategories(data.domainCategories || []);
+                    renderMainCharts();
+                    renderLanguageChart();
+                    document.getElementById('pbn-analytics-section')?.classList.remove('opacity-80');
+                });
         }
 
         function renderLanguageSection(languageData) {
@@ -780,7 +808,6 @@
                         <span class="material-symbols-outlined text-4xl mb-2 opacity-60">article</span>
                         <p class="text-sm">No articles found. Create articles to see language distribution.</p>
                     </div>`;
-                languageChart = null;
                 return;
             }
 
@@ -802,7 +829,6 @@
                         </div>
                     </div>
                 </div>`;
-            languageChart = null;
         }
 
         function renderDomainCategories(categories) {

@@ -99,6 +99,29 @@
             text-align: left;
         }
 
+        .domain-details-edit {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.25rem;
+            min-height: 2rem;
+            padding: 0.375rem 0.75rem;
+            font-size: 0.875rem;
+            font-weight: 600;
+            color: #fff;
+            background: #eab308;
+            border-radius: 0.25rem;
+            text-decoration: none;
+        }
+
+        .domain-details-edit:hover {
+            background: #ca8a04;
+            color: #fff;
+        }
+
+        .domain-details-edit .material-symbols-outlined {
+            font-size: 1rem;
+        }
+
         .domain-details-link {
             color: var(--primary-color);
             text-decoration: none;
@@ -172,7 +195,13 @@
     @if (! empty($details['found']))
         <div class="w-full content-card !mb-5">
             <div class="px-6 pt-6 pb-8">
-                <h3 class="text-lg font-semibold !mb-4">{{ $details['name'] }}</h3>
+                <div class="flex flex-wrap items-center justify-between gap-3 !mb-4">
+                    <h3 class="text-lg font-semibold">{{ $details['name'] }}</h3>
+                    <a href="{{ route('admin.domain.edit', $details['id']) }}" class="domain-details-edit">
+                        <span class="material-symbols-outlined">edit_square</span>
+                        Edit
+                    </a>
+                </div>
                 <dl class="domain-details-grid">
                     <div>
                         <dt>Category</dt>
@@ -194,9 +223,9 @@
                         <dt>Status</dt>
                         <dd>
                             <span @class([
-                                'inline-block rounded px-2 py-1 text-xs font-medium',
-                                'bg-green-100 text-green-700' => $details['status'] === 'Connected',
-                                'bg-red-100 text-red-700' => $details['status'] !== 'Connected',
+                                'inline-flex !px-3 !py-2 rounded text-sm w-fit',
+                                'bg-green-100 text-green-600' => $details['status'] === 'Connected',
+                                'bg-red-100 text-red-600' => $details['status'] !== 'Connected',
                             ])>{{ $details['status'] }}</span>
                         </dd>
                     </div>

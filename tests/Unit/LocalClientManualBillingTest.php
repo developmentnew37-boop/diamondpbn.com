@@ -5,13 +5,17 @@ namespace Tests\Unit;
 use App\Models\Admin;
 use App\Models\Admin\Domain;
 use App\Models\Admin\LocalClient;
+use App\Models\Admin\LocalClientBillingPeriod;
 use App\Models\Admin\LocalClientDomainCategoryPrice;
+use App\Models\Admin\LocalClientInstallment;
+use App\Models\Admin\LocalClientInstallmentAllocation;
 use App\Models\Admin\LocalClientManualBilling;
 use App\Models\Admin\LocalClientPaymentEvent;
 use App\Services\LocalClientBillingReportService;
 use App\Services\LocalClientDeletionService;
 use App\Services\LocalClientManualBillingService;
 use App\Services\LocalClientPaymentService;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
@@ -63,8 +67,10 @@ class LocalClientManualBillingTest extends TestCase
             $table->id();
             $table->unsignedBigInteger('local_client_id');
             $table->string('campaign_no', 191);
+            $table->string('entry_kind', 16)->default('manual');
             $table->string('report_token', 64)->nullable();
             $table->string('billing_campaign_type', 32);
+            $table->unsignedInteger('quantity')->nullable();
             $table->text('post_links')->nullable();
             $table->string('keyword', 500)->nullable();
             $table->string('target_url', 2000)->nullable();
@@ -123,6 +129,7 @@ class LocalClientManualBillingTest extends TestCase
 
     protected function tearDown(): void
     {
+        Schema::dropIfExists('local_client_billing_periods');
         Schema::dropIfExists('local_client_installment_allocations');
         Schema::dropIfExists('local_client_installments');
         Schema::dropIfExists('local_client_payment_events');
@@ -151,6 +158,7 @@ class LocalClientManualBillingTest extends TestCase
         ]);
 
         $this->assertSame('25.00', $bill->billing_total);
+        $this->assertSame('manual', $bill->entry_kind);
         $this->assertSame('unpaid', $bill->billing_payment_status);
         $this->assertNull($bill->billing_paid_at);
         $this->assertSame(0, LocalClientPaymentEvent::query()->count());
@@ -553,6 +561,396 @@ class LocalClientManualBillingTest extends TestCase
         $billing->assertSee('View report');
         $billing->assertSee('/manual/billing/report/'.$bill->id.'/'.$bill->report_token, false);
         $billing->assertDontSee('https://alpha.example/post', false);
+    }
+
+    public function test_outside_order_uses_the_entered_total_and_has_no_campaign_report(): void
+    {
+        $client = $this->client();
+        $admin = $this->admin();
+        $service = app(LocalClientManualBillingService::class);
+
+        try {
+            $service->create($client, $admin, [
+                'campaign_no' => 'Missing domain',
+                'campaign_type' => 'post',
+                'payment_status' => 'unpaid',
+                'post_links' => "https://missing.example/post\n",
+                'keyword' => 'alpha',
+                'url' => 'https://client.example',
+            ]);
+            $this->fail('A manual order with a missing domain should still fail.');
+        } catch (ValidationException $exception) {
+            $this->assertArrayHasKey('post_links', $exception->errors());
+        }
+
+        $empty = $service->createOutside($client, $admin, [
+            'campaign_no' => 'Outside empty lines',
+            'campaign_type' => 'post',
+            'payment_status' => 'unpaid',
+            'quantity' => 4,
+            'total' => '125.50',
+            'post_links' => "\n\n",
+            'keyword' => '',
+            'url' => '',
+        ]);
+
+        $this->assertSame('outside', $empty->entry_kind);
+        $this->assertSame('125.50', $empty->billing_total);
+        $this->assertSame(4, $empty->quantity);
+        $this->assertNull($empty->keyword);
+        $this->assertNull($empty->target_url);
+        $this->assertNull($empty->report_token);
+        $this->assertNotEmpty($empty->billing_snapshot);
+
+        $links = implode("\n", [
+            'https://outside.example/one',
+            '',
+            'https://outside.example/two',
+            'https://outside.example/three',
+            'https://outside.example/four',
+            'https://outside.example/five',
+        ]);
+
+        try {
+            $service->createOutside($client, $admin, [
+                'campaign_no' => 'Mismatch',
+                'campaign_type' => 'post',
+                'payment_status' => 'unpaid',
+                'quantity' => 5,
+                'total' => '10',
+                'post_links' => $links,
+                'keyword' => "k1\nk2\nk3",
+                'url' => "https://one.example\nhttps://two.example",
+            ]);
+            $this->fail('Five site links with three keywords should be rejected.');
+        } catch (ValidationException $exception) {
+            $this->assertArrayHasKey('keyword', $exception->errors());
+        }
+
+        $name = str_repeat('O', 80);
+        $bill = $service->createOutside($client, $admin, [
+            'campaign_no' => $name,
+            'campaign_type' => 'post',
+            'payment_status' => 'unpaid',
+            'quantity' => 9,
+            'total' => '80.00',
+            'post_links' => $links,
+            'keyword' => "outside-keyword-one\noutside-keyword-two\noutside-keyword-three\noutside-keyword-four\noutside-keyword-five",
+            'url' => 'https://only-one.example',
+        ]);
+
+        $this->assertSame(9, $bill->quantity);
+        $this->assertSame('80.00', $bill->billing_total);
+        $this->assertSame('manual_post', $bill->reportTypeKey());
+        $this->assertNull($bill->report_token);
+
+        $rows = app(LocalClientBillingReportService::class)->campaignsForClient($client);
+        $outsideRow = $rows->firstWhere('campaign_no', $name);
+        $this->assertNotNull($outsideRow);
+        $this->assertSame('manual_post', $outsideRow['type']);
+        $this->assertSame('Outside links · Post', $outsideRow['type_label']);
+        $this->assertSame(9, $outsideRow['quantity']);
+        $this->assertNull($outsideRow['report_url']);
+        $this->assertTrue(app(LocalClientBillingReportService::class)->filterCampaigns($rows, [
+            'campaign_type' => 'post',
+        ])->contains(fn (array $row): bool => $row['campaign_no'] === $name));
+
+        $page = $this->get(route('admin.local-client.billing.report', [
+            'id' => $client->id,
+            'token' => $client->billing_report_token,
+        ]));
+        $page->assertOk();
+        $page->assertSee('Outside links');
+        $page->assertSee('Quantity 9');
+        $page->assertDontSee('https://outside.example/one', false);
+        $page->assertDontSee('outside-keyword-one', false);
+
+        $bill->forceFill(['report_token' => str_repeat('o', 64)])->save();
+        $this->get(route('admin.local-client.manual-billing.report', [
+            'manualBilling' => $bill->id,
+            'token' => str_repeat('o', 64),
+        ]))->assertNotFound();
+
+        app(LocalClientPaymentService::class)->markOpenPeriodPaid($client, $admin);
+        $bill->refresh();
+        $this->assertSame('paid', $bill->billing_payment_status);
+
+        $event = LocalClientPaymentEvent::query()->where('billable_id', $bill->id)->where('new_status', 'paid')->first();
+        $this->assertNotNull($event);
+        $this->assertSame(64, mb_strlen((string) $event->campaign_no));
+    }
+
+    public function test_deleting_an_entered_bill_removes_its_charge_and_leaves_the_other_bill(): void
+    {
+        Schema::create('local_client_billing_periods', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('local_client_id');
+            $table->date('period_start');
+            $table->date('period_end');
+            $table->unsignedInteger('campaign_count');
+            $table->decimal('total_amount', 12, 2);
+            $table->string('currency', 3);
+            $table->timestamp('paid_at');
+            $table->unsignedBigInteger('paid_by_admin_id')->nullable();
+            $table->text('payment_note')->nullable();
+            $table->timestamps();
+        });
+
+        $client = $this->client();
+        $other = LocalClient::query()->create([
+            'name' => 'Other Client',
+            'default_currency' => 'USD',
+            'billing_report_token' => str_repeat('c', 64),
+            'created_by_admin_id' => 1,
+        ]);
+        $admin = $this->admin();
+        $this->domain('alpha.example', 40);
+        $service = app(LocalClientManualBillingService::class);
+
+        $manual = $service->create($client, $admin, [
+            'campaign_no' => 'Wrong manual',
+            'campaign_type' => 'post',
+            'payment_status' => 'paid',
+            ...$this->entry('alpha.example'),
+        ]);
+        $outside = $service->createOutside($client, $admin, [
+            'campaign_no' => 'Wrong outside',
+            'campaign_type' => 'post',
+            'payment_status' => 'unpaid',
+            'quantity' => 2,
+            'total' => '15.00',
+        ]);
+        $keeper = $service->createOutside($client, $admin, [
+            'campaign_no' => 'Keep this outside',
+            'campaign_type' => 'sidebar',
+            'payment_status' => 'unpaid',
+            'quantity' => 1,
+            'total' => '8.00',
+        ]);
+
+        $installment = LocalClientInstallment::query()->create([
+            'local_client_id' => $client->id,
+            'amount' => '10.00',
+            'currency' => 'USD',
+            'source' => 'payment',
+            'admin_id' => 1,
+            'created_at' => now(),
+        ]);
+        LocalClientInstallmentAllocation::query()->create([
+            'installment_id' => $installment->id,
+            'billable_type' => $manual::class,
+            'billable_id' => $manual->id,
+            'campaign_no' => $manual->campaign_no,
+            'amount' => '10.00',
+            'previous_collected_amount' => '0.00',
+            'resulting_collected_amount' => '10.00',
+            'billing_total' => $manual->billing_total,
+            'old_status' => 'unpaid',
+            'new_status' => 'semi_paid',
+            'created_at' => now(),
+        ]);
+        LocalClientBillingPeriod::query()->create([
+            'local_client_id' => $client->id,
+            'period_start' => now()->toDateString(),
+            'period_end' => now()->toDateString(),
+            'campaign_count' => 2,
+            'total_amount' => '999.00',
+            'currency' => 'USD',
+            'paid_at' => $manual->billing_paid_at,
+            'paid_by_admin_id' => 1,
+        ]);
+
+        try {
+            $service->delete($other, $manual);
+            $this->fail('Another client cannot delete this bill.');
+        } catch (ModelNotFoundException) {
+            $this->assertNotNull($manual->fresh());
+        }
+
+        $service->delete($client, $manual);
+
+        $this->assertNull($manual->fresh());
+        $this->assertSame(0, LocalClientPaymentEvent::query()->where('billable_id', $manual->id)->count());
+        $this->assertSame(0, LocalClientInstallmentAllocation::query()->where('billable_id', $manual->id)->count());
+        $this->assertSame(1, LocalClientInstallment::query()->count());
+        $this->assertSame(1000, LocalClientPaymentService::toCents(LocalClientInstallment::query()->value('amount')));
+        $this->assertSame(0, LocalClientBillingPeriod::query()->count());
+        $this->assertNull(LocalClientBillingPeriod::query()->where('total_amount', '999.00')->first());
+
+        $moved = LocalClientInstallmentAllocation::query()->first();
+        $this->assertNotNull($moved);
+        $this->assertSame($installment->id, (int) $moved->installment_id);
+        $this->assertSame($outside->id, (int) $moved->billable_id);
+        $this->assertSame(1000, LocalClientPaymentService::toCents($moved->amount));
+        $outside->refresh();
+        $this->assertSame('semi_paid', $outside->billing_payment_status);
+        $this->assertSame(1000, LocalClientPaymentService::toCents($outside->billing_amount_paid));
+        $keeper->refresh();
+        $this->assertSame('unpaid', $keeper->billing_payment_status);
+        $this->assertNull($keeper->billing_amount_paid);
+
+        $service->delete($client, $outside);
+
+        $rows = app(LocalClientBillingReportService::class)->campaignsForClient($client);
+        $this->assertCount(1, $rows);
+        $this->assertSame('Keep this outside', $rows[0]['campaign_no']);
+        $keeper->refresh();
+        $this->assertSame('paid', $keeper->billing_payment_status);
+        $this->assertNull($keeper->billing_amount_paid);
+        $this->assertSame('2.00', app(LocalClientPaymentService::class)->advanceSummary($client)['amount']);
+        $this->assertNotNull($keeper->fresh());
+    }
+
+    public function test_deleting_the_only_paid_bill_keeps_the_receipt_as_advance(): void
+    {
+        $client = $this->client();
+        $admin = $this->admin();
+        $service = app(LocalClientManualBillingService::class);
+        $bill = $service->createOutside($client, $admin, [
+            'campaign_no' => 'Only bill',
+            'campaign_type' => 'post',
+            'payment_status' => 'paid',
+            'quantity' => 1,
+            'total' => '100.00',
+        ]);
+        $installment = LocalClientInstallment::query()->create([
+            'local_client_id' => $client->id,
+            'amount' => '100.00',
+            'currency' => 'USD',
+            'source' => 'payment',
+            'admin_id' => 1,
+            'created_at' => now(),
+        ]);
+        LocalClientInstallmentAllocation::query()->create([
+            'installment_id' => $installment->id,
+            'billable_type' => $bill::class,
+            'billable_id' => $bill->id,
+            'campaign_no' => $bill->campaign_no,
+            'amount' => '100.00',
+            'previous_collected_amount' => '0.00',
+            'resulting_collected_amount' => '100.00',
+            'billing_total' => '100.00',
+            'old_status' => 'unpaid',
+            'new_status' => 'paid',
+            'created_at' => now(),
+        ]);
+
+        $service->delete($client, $bill);
+
+        $this->assertSame(1, LocalClientInstallment::query()->count());
+        $this->assertSame(10000, LocalClientPaymentService::toCents(LocalClientInstallment::query()->value('amount')));
+        $this->assertSame(0, LocalClientInstallmentAllocation::query()->count());
+        $advance = app(LocalClientPaymentService::class)->advanceSummary($client);
+        $this->assertSame('100.00', $advance['amount']);
+        $this->assertSame(10000, $advance['cents']);
+        $this->assertSame('Advance $100.00', $installment->fresh()->allocationSummary());
+    }
+
+    public function test_a_later_bill_consumes_advance_without_touching_the_paid_campaign(): void
+    {
+        $client = $this->client();
+        $admin = $this->admin();
+        $service = app(LocalClientManualBillingService::class);
+        $payments = app(LocalClientPaymentService::class);
+        $paid = $service->createOutside($client, $admin, [
+            'campaign_no' => 'Paid campaign',
+            'campaign_type' => 'post',
+            'payment_status' => 'paid',
+            'quantity' => 1,
+            'total' => '240.00',
+        ]);
+        $installment = LocalClientInstallment::query()->create([
+            'local_client_id' => $client->id,
+            'amount' => '340.00',
+            'currency' => 'USD',
+            'source' => 'payment',
+            'admin_id' => 1,
+            'created_at' => now(),
+        ]);
+        LocalClientInstallmentAllocation::query()->create([
+            'installment_id' => $installment->id,
+            'billable_type' => $paid::class,
+            'billable_id' => $paid->id,
+            'campaign_no' => $paid->campaign_no,
+            'amount' => '240.00',
+            'previous_collected_amount' => '0.00',
+            'resulting_collected_amount' => '240.00',
+            'billing_total' => '240.00',
+            'old_status' => 'unpaid',
+            'new_status' => 'paid',
+            'created_at' => now(),
+        ]);
+
+        $this->assertSame('100.00', $payments->advanceSummary($client)['amount']);
+        $this->assertStringContainsString('Advance $100.00', $installment->fresh()->allocationSummary());
+
+        $partial = $service->createOutside($client, $admin, [
+            'campaign_no' => 'Small campaign',
+            'campaign_type' => 'post',
+            'payment_status' => 'unpaid',
+            'quantity' => 1,
+            'total' => '40.00',
+        ]);
+
+        $this->assertSame('paid', $partial->billing_payment_status);
+        $this->assertNull($partial->billing_amount_paid);
+        $this->assertSame('60.00', $payments->advanceSummary($client)['amount']);
+        $paid->refresh();
+        $this->assertSame('paid', $paid->billing_payment_status);
+        $this->assertNull($paid->billing_amount_paid);
+        $this->assertSame(1, LocalClientInstallmentAllocation::query()->where('billable_id', $paid->id)->count());
+        $this->assertSame(24000, LocalClientPaymentService::toCents(
+            LocalClientInstallmentAllocation::query()->where('billable_id', $paid->id)->value('amount')
+        ));
+        $this->assertSame(1, LocalClientInstallment::query()->count());
+
+        $rest = $service->createOutside($client, $admin, [
+            'campaign_no' => 'Larger campaign',
+            'campaign_type' => 'post',
+            'payment_status' => 'unpaid',
+            'quantity' => 1,
+            'total' => '150.00',
+        ]);
+
+        $this->assertSame('semi_paid', $rest->billing_payment_status);
+        $this->assertSame(6000, LocalClientPaymentService::toCents($rest->billing_amount_paid));
+        $this->assertSame(0, $payments->advanceSummary($client)['cents']);
+        $paid->refresh();
+        $this->assertSame('paid', $paid->billing_payment_status);
+        $this->assertNull($paid->billing_amount_paid);
+        $this->assertSame(34000, LocalClientPaymentService::toCents(LocalClientInstallment::query()->value('amount')));
+    }
+
+    public function test_advance_in_another_currency_is_not_applied_to_the_client_currency(): void
+    {
+        $client = $this->client();
+        $admin = $this->admin();
+        $bill = app(LocalClientManualBillingService::class)->createOutside($client, $admin, [
+            'campaign_no' => 'Dollar campaign',
+            'campaign_type' => 'post',
+            'payment_status' => 'unpaid',
+            'quantity' => 1,
+            'total' => '20.00',
+        ]);
+        LocalClientInstallment::query()->create([
+            'local_client_id' => $client->id,
+            'amount' => '50.00',
+            'currency' => 'EUR',
+            'source' => 'payment',
+            'admin_id' => 1,
+            'created_at' => now(),
+        ]);
+
+        app(LocalClientPaymentService::class)->applyUnallocatedInstallments($client);
+
+        $bill->refresh();
+        $this->assertSame('unpaid', $bill->billing_payment_status);
+        $this->assertNull($bill->billing_amount_paid);
+        $this->assertSame(0, LocalClientInstallmentAllocation::query()->count());
+        $this->assertSame(0, LocalClientPaymentEvent::query()->where('billable_id', $bill->id)->where('old_status', 'unpaid')->count());
+        $advance = app(LocalClientPaymentService::class)->advanceSummary($client);
+        $this->assertSame(0, $advance['cents']);
+        $this->assertSame(['€50.00'], $advance['others']);
     }
 
     /**

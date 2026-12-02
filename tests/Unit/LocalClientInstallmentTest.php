@@ -476,7 +476,7 @@ class LocalClientInstallmentTest extends TestCase
         $this->assertCount(1, $rows);
         $this->assertSame('Kept', $rows->first()->note);
         $this->assertSame('Payment', $rows->first()->sourceLabel());
-        $this->assertSame('', $rows->first()->allocationSummary());
+        $this->assertSame('Advance $50.00', $rows->first()->allocationSummary());
     }
 
     public function test_account_summary_counts_payments_and_this_months_bill(): void

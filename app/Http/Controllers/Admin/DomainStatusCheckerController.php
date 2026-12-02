@@ -183,6 +183,40 @@ class DomainStatusCheckerController extends Controller
         return response()->json($this->progressPayload($check, is_string($since) ? $since : null));
     }
 
+    public function retry(string $uuid): RedirectResponse
+    {
+        $check = $this->ownedStatusCheckerCheck($uuid);
+        $adminId = (int) Auth::guard('admin')->id();
+
+        if ($check->status !== 'completed') {
+            return redirect()
+                ->route('admin.domain.status-checker.campaigns.show', $check->uuid)
+                ->with('cus__error', 'Only a completed status check can be retried.');
+        }
+
+        if ($this->statusChecker->statusCheckerIsBusy($adminId)) {
+            return redirect()
+                ->route('admin.domain.status-checker.campaigns.show', $check->uuid)
+                ->with('cus__error', 'A status check is already running. Open Status campaigns or cancel it before starting another.');
+        }
+
+        try {
+            $retry = $this->statusChecker->retryDisconnected($check, $adminId);
+        } catch (\RuntimeException $e) {
+            return redirect()
+                ->route('admin.domain.status-checker.campaigns.show', $check->uuid)
+                ->with('cus__error', $e->getMessage());
+        } catch (\Throwable $e) {
+            report($e);
+
+            return redirect()
+                ->route('admin.domain.status-checker.campaigns.show', $check->uuid)
+                ->with('cus__error', 'Could not start status check: '.$e->getMessage());
+        }
+
+        return redirect()->route('admin.domain.status-checker', ['check' => $retry->uuid]);
+    }
+
     public function cancel(Request $request, string $uuid): JsonResponse|RedirectResponse
     {
         $check = $this->ownedStatusCheckerCheck($uuid);

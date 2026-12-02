@@ -6,10 +6,14 @@ use App\Models\Admin;
 use App\Models\Admin\BillingCampaignType;
 use App\Models\Admin\Domain;
 use App\Models\Admin\LocalClient;
+use App\Models\Admin\LocalClientBillingPeriod;
+use App\Models\Admin\LocalClientInstallmentAllocation;
 use App\Models\Admin\LocalClientManualBilling;
 use App\Models\Admin\LocalClientPaymentEvent;
 use App\Support\CurrencyFormatter;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
@@ -113,7 +117,7 @@ class LocalClientManualBillingService
         $paidAt = $paid ? now() : null;
 
         return DB::transaction(function () use ($client, $admin, $kind, $campaignNo, $paid, $paidAt, $parsed, $keywords, $urls, $priced) {
-            $bill = LocalClientManualBilling::query()->create([
+            $attributes = [
                 'local_client_id' => $client->id,
                 'campaign_no' => mb_substr($campaignNo, 0, 191),
                 'report_token' => Str::random(64),
@@ -136,6 +140,117 @@ class LocalClientManualBillingService
                 'billing_paid_by_admin_id' => $paid ? $admin->id : null,
                 'billing_payment_note' => null,
                 'admin_id' => $admin->id,
+            ];
+
+            if (Schema::hasColumn('local_client_manual_billings', 'entry_kind')) {
+                $attributes['entry_kind'] = 'manual';
+                $attributes['quantity'] = null;
+            }
+
+            $bill = LocalClientManualBilling::query()->create($attributes);
+
+            if ($paid) {
+                LocalClientPaymentEvent::query()->create([
+                    'billable_type' => $bill::class,
+                    'billable_id' => $bill->id,
+                    'local_client_id' => $client->id,
+                    'campaign_no' => mb_substr($campaignNo, 0, 64),
+                    'old_status' => null,
+                    'new_status' => 'paid',
+                    'note' => null,
+                    'admin_id' => $admin->id,
+                    'created_at' => $paidAt,
+                ]);
+            }
+
+            app(LocalClientPaymentService::class)->applyUnallocatedInstallments($client);
+
+            return $bill->refresh();
+        });
+    }
+
+    /**
+     * @param  array{
+     *   campaign_no: string,
+     *   campaign_type: string,
+     *   payment_status: string,
+     *   quantity: int|string,
+     *   total: int|float|string,
+     *   post_links?: ?string,
+     *   keyword?: ?string,
+     *   url?: ?string
+     * }  $input
+     */
+    public function createOutside(LocalClient $client, Admin $admin, array $input): LocalClientManualBilling
+    {
+        if (! Schema::hasColumn('local_client_manual_billings', 'entry_kind') || ! Schema::hasColumn('local_client_manual_billings', 'quantity')) {
+            throw ValidationException::withMessages([
+                'campaign_no' => 'Outside links need the latest database update.',
+            ]);
+        }
+
+        $campaignNo = trim((string) ($input['campaign_no'] ?? ''));
+        if ($campaignNo === '') {
+            throw ValidationException::withMessages([
+                'campaign_no' => 'Campaign name is required.',
+            ]);
+        }
+
+        $kind = $this->kind((string) ($input['campaign_type'] ?? ''));
+        $links = $this->limitedLines($input['post_links'] ?? null, 'post_links');
+        $keywords = $this->limitedLines($input['keyword'] ?? null, 'keyword');
+        $urls = $this->limitedLines($input['url'] ?? null, 'url');
+
+        if ($links !== [] && $keywords !== [] && count($links) !== count($keywords)) {
+            throw ValidationException::withMessages([
+                'keyword' => sprintf(
+                    'Keywords must match the %d site links. Keywords are %d.',
+                    count($links),
+                    count($keywords),
+                ),
+            ]);
+        }
+
+        $quantity = filter_var($input['quantity'] ?? null, FILTER_VALIDATE_INT);
+        if ($quantity === false || $quantity < 1) {
+            throw ValidationException::withMessages([
+                'quantity' => 'Quantity must be a whole number of at least 1.',
+            ]);
+        }
+
+        $total = $this->enteredTotal($input['total'] ?? null);
+        $currency = strtoupper((string) $client->default_currency);
+        $paid = ($input['payment_status'] ?? 'unpaid') === 'paid';
+        $paidAt = $paid ? now() : null;
+
+        return DB::transaction(function () use ($client, $admin, $kind, $campaignNo, $quantity, $total, $currency, $paid, $paidAt, $links, $keywords, $urls) {
+            $bill = LocalClientManualBilling::query()->create([
+                'local_client_id' => $client->id,
+                'campaign_no' => mb_substr($campaignNo, 0, 191),
+                'entry_kind' => 'outside',
+                'report_token' => null,
+                'billing_campaign_type' => $kind,
+                'quantity' => $quantity,
+                'post_links' => $links === [] ? null : implode("\n", $links),
+                'keyword' => $keywords === [] ? null : implode("\n", $keywords),
+                'target_url' => $urls === [] ? null : implode("\n", $urls),
+                'billing_total' => $total,
+                'billing_amount_paid' => null,
+                'billing_currency' => $currency,
+                'billing_snapshot' => [
+                    'entry_kind' => 'outside',
+                    'quantity' => $quantity,
+                    'total' => $total,
+                    'currency' => $currency,
+                    'billing_campaign_type' => $this->rateType($kind)->value,
+                    'campaign_kind' => $kind,
+                    'lines' => [],
+                ],
+                'billing_payment_status' => $paid ? 'paid' : 'unpaid',
+                'billing_paid_at' => $paidAt,
+                'billing_paid_by_admin_id' => $paid ? $admin->id : null,
+                'billing_payment_note' => null,
+                'admin_id' => $admin->id,
             ]);
 
             if ($paid) {
@@ -152,7 +267,46 @@ class LocalClientManualBillingService
                 ]);
             }
 
-            return $bill;
+            app(LocalClientPaymentService::class)->applyUnallocatedInstallments($client);
+
+            return $bill->refresh();
+        });
+    }
+
+    public function delete(LocalClient $client, LocalClientManualBilling $bill): void
+    {
+        if ((int) $bill->local_client_id !== (int) $client->id) {
+            throw (new ModelNotFoundException)->setModel(LocalClientManualBilling::class, [$bill->id]);
+        }
+
+        DB::transaction(function () use ($client, $bill) {
+            if (Schema::hasTable('local_client_installment_allocations')) {
+                LocalClientInstallmentAllocation::query()
+                    ->where('billable_type', $bill::class)
+                    ->where('billable_id', $bill->id)
+                    ->delete();
+            }
+
+            if (Schema::hasTable('local_client_payment_events')) {
+                LocalClientPaymentEvent::query()
+                    ->where('billable_type', $bill::class)
+                    ->where('billable_id', $bill->id)
+                    ->delete();
+            }
+
+            if ($bill->billing_paid_at && Schema::hasTable('local_client_billing_periods')) {
+                LocalClientBillingPeriod::query()
+                    ->where('local_client_id', $client->id)
+                    ->whereBetween('paid_at', [
+                        $bill->billing_paid_at->copy()->startOfSecond(),
+                        $bill->billing_paid_at->copy()->endOfSecond(),
+                    ])
+                    ->delete();
+            }
+
+            $bill->delete();
+
+            app(LocalClientPaymentService::class)->applyUnallocatedInstallments($client);
         });
     }
 
@@ -313,6 +467,32 @@ class LocalClientManualBillingService
                 count($urls),
             ),
         ]);
+    }
+
+    private function enteredTotal(mixed $raw): string
+    {
+        if (! is_numeric($raw) || LocalClientPaymentService::toCents((string) $raw) <= 0) {
+            throw ValidationException::withMessages([
+                'total' => 'Enter a total greater than zero.',
+            ]);
+        }
+
+        return LocalClientPaymentService::fromCents(LocalClientPaymentService::toCents((string) $raw));
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function limitedLines(?string $raw, string $field): array
+    {
+        $lines = $this->entryLines($raw);
+        if (count($lines) > 500) {
+            throw ValidationException::withMessages([
+                $field => 'Enter at most 500 lines.',
+            ]);
+        }
+
+        return $lines;
     }
 
     /**

@@ -2,7 +2,9 @@
 
 namespace Tests\Unit;
 
+use App\Jobs\ApplyConvertedSidebarScheduleJob;
 use App\Jobs\BulkRetryScheduleSidebarCampaignTasksJob;
+use App\Jobs\DraftConvertedLiveSidebarTasksJob;
 use App\Jobs\PublishScheduledSidebarBlogrollJob;
 use App\Models\Admin;
 use App\Models\Admin\ScheduleSidebarCampaign;
@@ -80,7 +82,11 @@ class BulkRetryScheduleSidebarIncludeStuckTest extends TestCase
             $table->unsignedBigInteger('schedule_sidebar_campaign_domain_id')->nullable();
             $table->unsignedBigInteger('schedule_sidebar_campaign_link_id')->nullable();
             $table->timestamp('schedule_at')->nullable();
+            $table->timestamp('original_schedule_at')->nullable();
             $table->string('status')->default('queued');
+            $table->string('conversion_phase')->nullable();
+            $table->string('remote_status')->nullable();
+            $table->text('last_conversion_error')->nullable();
             $table->unsignedInteger('attempt_count')->default(0);
             $table->unsignedInteger('dispatch_generation')->default(0);
             $table->boolean('is_converted_live')->nullable()->default(false);
@@ -186,6 +192,75 @@ class BulkRetryScheduleSidebarIncludeStuckTest extends TestCase
 
         Queue::assertNothingPushed();
         $this->assertSame('failed', ScheduleSidebarCampaignTask::query()->first()->status);
+    }
+
+    public function test_include_stuck_converted_retries_failed_and_overdue_only(): void
+    {
+        Queue::fake();
+
+        $campaign = $this->makeCampaign('semi_failed', 1, 1, 4);
+        $campaign->update(['converted_from_sidebar_campaign_id' => 15]);
+
+        $failedId = (int) ScheduleSidebarCampaignTask::query()->insertGetId([
+            'schedule_sidebar_campaign_id' => $campaign->id,
+            'status' => 'failed',
+            'conversion_phase' => 'failed',
+            'remote_status' => 'draft',
+            'original_schedule_at' => now()->addDays(3),
+            'schedule_at' => now()->addDays(3),
+            'is_converted_live' => true,
+            'last_error' => 'down',
+            'last_conversion_error' => 'down',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        $overdueId = (int) ScheduleSidebarCampaignTask::query()->insertGetId([
+            'schedule_sidebar_campaign_id' => $campaign->id,
+            'status' => 'queued',
+            'conversion_phase' => 'drafted',
+            'original_schedule_at' => now()->subDay(),
+            'schedule_at' => now()->subDay(),
+            'is_converted_live' => true,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        $futureId = (int) ScheduleSidebarCampaignTask::query()->insertGetId([
+            'schedule_sidebar_campaign_id' => $campaign->id,
+            'status' => 'queued',
+            'conversion_phase' => 'scheduled_publish',
+            'original_schedule_at' => now()->addDay(),
+            'schedule_at' => now()->subDay(),
+            'is_converted_live' => true,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        $successId = (int) ScheduleSidebarCampaignTask::query()->insertGetId([
+            'schedule_sidebar_campaign_id' => $campaign->id,
+            'status' => 'success',
+            'conversion_phase' => 'published',
+            'original_schedule_at' => now()->subDay(),
+            'schedule_at' => now()->subDay(),
+            'is_converted_live' => true,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $this->assertSame(2, BulkRetryScheduleSidebarCampaignTasksJob::convertedRemainingQuery((int) $campaign->id)->count());
+
+        (new BulkRetryScheduleSidebarCampaignTasksJob([(int) $campaign->id], true))->handle($this->counters);
+
+        $failed = ScheduleSidebarCampaignTask::query()->find($failedId);
+        $this->assertSame('pending_draft', $failed->conversion_phase);
+        $this->assertNull($failed->remote_status);
+
+        $this->assertSame('drafted', ScheduleSidebarCampaignTask::query()->find($overdueId)->conversion_phase);
+        $this->assertSame('scheduled_publish', ScheduleSidebarCampaignTask::query()->find($futureId)->conversion_phase);
+        $this->assertSame('success', ScheduleSidebarCampaignTask::query()->find($successId)->status);
+        $this->assertSame('published', ScheduleSidebarCampaignTask::query()->find($successId)->conversion_phase);
+
+        Queue::assertPushed(DraftConvertedLiveSidebarTasksJob::class, 1);
+        Queue::assertPushed(ApplyConvertedSidebarScheduleJob::class, 1);
+        Queue::assertNotPushed(PublishScheduledSidebarBlogrollJob::class);
     }
 
     private function makeCampaign(string $status, int $completed, int $failed, int $total): ScheduleSidebarCampaign

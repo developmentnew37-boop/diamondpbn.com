@@ -360,7 +360,7 @@
 @endsection
 
 @push('scripts')
-<script src="https://cdn.jsdelivr.net/npm/apexcharts"></script>
+<script src="https://cdn.jsdelivr.net/npm/apexcharts@5.3.5/dist/apexcharts.min.js"></script>
 <script>
 function toggleEditForm() {
     const form = document.getElementById('editProfileForm');

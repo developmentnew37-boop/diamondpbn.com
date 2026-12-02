@@ -879,8 +879,14 @@ class ScheduleCampaignController extends Controller
         $canPublishRemaining = $remainingPublishableCount > 0
             && ! in_array((string) $campaign->status, ['paused', 'cancelled'], true);
 
-        $remainingRetryCount = $remainingPublishableCount;
-        $canRetryRemaining = $canPublishRemaining;
+        if ($isConvertedLiveCampaign) {
+            $remainingRetryCount = BulkRetryScheduleCampaignPostsJob::convertedRemainingQuery((int) $campaign->id)->count();
+            $canRetryRemaining = $remainingRetryCount > 0
+                && ! in_array((string) $campaign->status, ['paused', 'cancelled'], true);
+        } else {
+            $remainingRetryCount = $remainingPublishableCount;
+            $canRetryRemaining = $canPublishRemaining;
+        }
 
         return view(
             'admin.campaigns.pbn-post.view-schedule-campaign',
@@ -1644,16 +1650,21 @@ class ScheduleCampaignController extends Controller
             return back()->with('cus__error', 'Cannot retry while the campaign is paused or cancelled.');
         }
 
-        $remaining = BulkRetryScheduleCampaignPostsJob::retryableQuery((int) $campaign->id, true)->count();
+        $isConvertedLiveCampaign = filled($campaign->converted_from_campaign_id);
+        $remaining = $isConvertedLiveCampaign
+            ? BulkRetryScheduleCampaignPostsJob::convertedRemainingQuery((int) $campaign->id)->count()
+            : BulkRetryScheduleCampaignPostsJob::retryableQuery((int) $campaign->id, true)->count();
         if ($remaining < 1) {
             return back()->with('cus__error', 'No remaining posts to retry.');
         }
 
         BulkRetryScheduleCampaignPostsJob::dispatch([(int) $campaign->id], true);
 
+        $worker = $isConvertedLiveCampaign ? 'campaign_conversions' : 'scheduled_campaigns';
+
         return back()->with(
             'cus__success',
-            $remaining.' remaining post(s) queued for retry. Run the scheduled_campaigns queue worker to process them.'
+            $remaining.' remaining post(s) queued for retry. Run the '.$worker.' queue worker to process them.'
         );
     }
 
